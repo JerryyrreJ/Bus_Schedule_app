@@ -3,21 +3,41 @@ on:
   push:
     branches: [main]
   pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
+
 jobs:
   core-tests:
     runs-on: macos-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Swift toolchain
         run: swift --version
       - name: Core unit tests
         run: swift test --package-path BusScheduleCore --enable-code-coverage
-      - name: Build iOS app and extensions
+      - name: Core release build
+        run: swift build -c release --package-path BusScheduleCore
+      - name: Build iOS app and extensions (Debug)
         run: >-
           xcodebuild -project Bus_Schedule.xcodeproj
           -scheme Bus_Schedule
+          -configuration Debug
           -destination 'generic/platform=iOS Simulator'
           -derivedDataPath /tmp/BusScheduleDerivedData
+          CODE_SIGNING_ALLOWED=NO build
+      - name: Build iOS app and extensions (Release)
+        run: >-
+          xcodebuild -project Bus_Schedule.xcodeproj
+          -scheme Bus_Schedule
+          -configuration Release
+          -destination 'generic/platform=iOS Simulator'
+          -derivedDataPath /tmp/BusScheduleDerivedDataRelease
           CODE_SIGNING_ALLOWED=NO build
