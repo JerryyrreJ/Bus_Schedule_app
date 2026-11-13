@@ -1,3 +1,4 @@
+import OSLog
 import SwiftUI
 import UIKit
 import BusScheduleCore
@@ -57,7 +58,7 @@ struct BusReminderButton: View {
                 .foregroundColor(canInteract ? .primary : .secondary)
                 .padding(.horizontal, 16)
                 .padding(.vertical, isCompact ? 8 : 10)
-                .background(buttonBackground)
+                .background(GlassCapsuleBackground(fallbackStroke: .subtleBorder))
                 .clipShape(Capsule())
             }
             .buttonStyle(.plain)
@@ -106,22 +107,6 @@ struct BusReminderButton: View {
         }
     }
 
-    @ViewBuilder
-    private var buttonBackground: some View {
-        if #available(iOS 26.0, *) {
-            Capsule()
-                .fill(.clear)
-                .glassEffect(.regular, in: Capsule())
-        } else {
-            Capsule()
-                .fill(.ultraThinMaterial)
-                .overlay(
-                    Capsule()
-                        .strokeBorder(Color.secondary.opacity(0.18), lineWidth: 1)
-                )
-        }
-    }
-
     private func labelText(
         activeReminder: LocalBusReminderScheduler.ActiveReminder?,
         hasScheduledBus: Bool
@@ -135,14 +120,19 @@ struct BusReminderButton: View {
         Task {
             do {
                 try await scheduler.schedule(choice: choice, location: location, dayType: dayType)
+            } catch is CancellationError {
+                return
+            } catch LocalBusReminderScheduler.SchedulingError.operationInProgress {
+                return
             } catch LocalBusReminderScheduler.SchedulingError.notificationsDenied {
                 alert = .notificationsDenied
+            } catch LocalBusReminderScheduler.SchedulingError.unavailableChoice {
+                alert = .schedulingFailed(BusScheduleStrings.reminderTooClose)
             } catch {
-                alert = .schedulingFailed(
-                    error.localizedDescription.isEmpty
-                        ? BusScheduleStrings.notificationSchedulingFailed
-                        : error.localizedDescription
+                Logger(subsystem: "Jerry-Lu.Bus-Schedule", category: "ReminderUI").error(
+                    "Unexpected reminder scheduling failure: \(error.localizedDescription, privacy: .public)"
                 )
+                alert = .schedulingFailed(BusScheduleStrings.reminderUnavailable)
             }
         }
     }

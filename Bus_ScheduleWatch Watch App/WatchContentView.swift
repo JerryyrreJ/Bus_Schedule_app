@@ -35,15 +35,11 @@ struct WatchContentView: View {
         }
         .containerBackground(.fill.tertiary, for: .navigation)
         .onAppear {
-            SharedStore.startWatchSync()
-            applyRoutePreference()
-            applyEffectiveDayType()
+            syncLiveState()
         }
         .onChange(of: scenePhase) { _, newPhase in
             guard newPhase == .active else { return }
-            SharedStore.startWatchSync()
-            applyRoutePreference()
-            applyEffectiveDayType()
+            syncLiveState()
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: RunLoop.main)) { _ in
             applyEffectiveDayType()
@@ -438,6 +434,12 @@ struct WatchContentView: View {
 
     private func applyRoutePreference() {
         primaryRoute = SharedStore.readPrimaryRoute()
+    }
+
+    private func syncLiveState() {
+        SharedStore.startWatchSync()
+        applyRoutePreference()
+        applyEffectiveDayType()
     }
 }
 

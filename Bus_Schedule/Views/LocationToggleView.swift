@@ -6,7 +6,7 @@ struct LocationToggleView: View {
     var isCompact: Bool = false
 
     private var accentColor: Color {
-        location == .phIINewCampus ? .green : .blue
+        WidgetTheme.accentColor(for: location)
     }
 
     var body: some View {
@@ -29,33 +29,10 @@ struct LocationToggleView: View {
             }
         }
         .frame(height: isCompact ? 44 : 52)
-        .background(glassBackground)
+        .background(GlassCapsuleBackground(fallbackStroke: .topHighlight))
         .clipShape(Capsule())
         .dynamicTypeSize(...DynamicTypeSize.xxLarge)
         .sensoryFeedback(.impact(weight: .medium), trigger: location)
-    }
-
-    @ViewBuilder
-    private var glassBackground: some View {
-        if #available(iOS 26.0, *) {
-            Capsule()
-                .fill(.clear)
-                .glassEffect(.regular, in: Capsule())
-        } else {
-            Capsule()
-                .fill(.ultraThinMaterial)
-                .overlay(
-                    Capsule()
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: [Color.white.opacity(0.6), Color.white.opacity(0.1)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            ),
-                            lineWidth: 1
-                        )
-                )
-        }
     }
 
     private func segmentButton(title: String, target: Location) -> some View {

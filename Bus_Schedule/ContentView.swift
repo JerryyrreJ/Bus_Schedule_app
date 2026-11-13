@@ -68,7 +68,7 @@ struct ContentView: View {
                 if usesLiveStore {
                     // SharedStore writes to App Group UserDefaults and republishes
                     // the latest state to the paired Watch.
-                    SharedStore.writeOverride(newValue == auto ? nil : newValue)
+                    SharedStore.writeOverride(newValue == auto ? nil : newValue, sourceDate: reference)
                 }
             }
         )
@@ -97,17 +97,11 @@ struct ContentView: View {
         .background(Color(uiColor: .systemBackground))
         .onAppear {
             guard usesLiveStore else { return }
-            SharedStore.startWatchSync()
-            applyRoutePreference()
-            applyEffectiveDayType()
-            Task { await reminderScheduler.refresh() }
+            syncLiveState()
         }
         .onChange(of: scenePhase) { _, newValue in
             guard usesLiveStore, newValue == .active else { return }
-            SharedStore.startWatchSync()
-            applyRoutePreference()
-            applyEffectiveDayType()
-            Task { await reminderScheduler.refresh() }
+            syncLiveState()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification).receive(on: RunLoop.main)) { _ in
             guard usesLiveStore else { return }
@@ -398,6 +392,13 @@ struct ContentView: View {
 
     private func applyRoutePreference() {
         location = SharedStore.readPrimaryRoute()
+    }
+
+    private func syncLiveState() {
+        SharedStore.startWatchSync()
+        applyRoutePreference()
+        applyEffectiveDayType()
+        Task { await reminderScheduler.refresh() }
     }
 }
 

@@ -41,7 +41,7 @@ struct DayTypeToggleView: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
-            .background(chipBackground)
+            .background(GlassCapsuleBackground())
             .clipShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -49,18 +49,6 @@ struct DayTypeToggleView: View {
 
     private var modePrefix: String {
         isManualOverride ? BusScheduleStrings.manual : BusScheduleStrings.auto
-    }
-
-    @ViewBuilder
-    private var chipBackground: some View {
-        if #available(iOS 26.0, *) {
-            Capsule()
-                .fill(.clear)
-                .glassEffect(.regular, in: Capsule())
-        } else {
-            Capsule()
-                .fill(.ultraThinMaterial)
-        }
     }
 
     // MARK: - Expanded segmented
@@ -90,31 +78,8 @@ struct DayTypeToggleView: View {
             }
         }
         .frame(height: isCompact ? 40 : 44)
-        .background(segmentedBackground)
+        .background(GlassCapsuleBackground(fallbackStroke: .topHighlight))
         .clipShape(Capsule())
-    }
-
-    @ViewBuilder
-    private var segmentedBackground: some View {
-        if #available(iOS 26.0, *) {
-            Capsule()
-                .fill(.clear)
-                .glassEffect(.regular, in: Capsule())
-        } else {
-            Capsule()
-                .fill(.ultraThinMaterial)
-                .overlay(
-                    Capsule()
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: [Color.white.opacity(0.6), Color.white.opacity(0.1)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            ),
-                            lineWidth: 1
-                        )
-                )
-        }
     }
 
     private func segmentButton(title: String, shortTitle: String?, target: DayType) -> some View {

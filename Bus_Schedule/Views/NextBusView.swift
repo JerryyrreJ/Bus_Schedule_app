@@ -14,7 +14,7 @@ struct NextBusView: View {
     @State private var showTooltip: Bool = false
 
     private var accentColor: Color {
-        location == .phIINewCampus ? .green : .blue
+        WidgetTheme.accentColor(for: location)
     }
 
     private var resolvedHeroFontSize: CGFloat {
@@ -223,7 +223,7 @@ struct NextBusView: View {
                             .foregroundColor(.primary)
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
-                        Text(relativeLabel(for: index, state: state))
+                        Text(CountdownFormatter.relativeMinutesString(from: state.nextDeparture, to: time))
                             .font(.system(size: 11))
                             .monospacedDigit()
                             .foregroundColor(.secondary)
@@ -256,16 +256,6 @@ struct NextBusView: View {
         }
     }
 
-    private func relativeLabel(for index: Int, state: DisplayState) -> String {
-        guard let nextSeconds = Schedule.secondsFromTimeString(state.nextDeparture),
-              let thisSeconds = Schedule.secondsFromTimeString(state.upcoming[index]) else {
-            return ""
-        }
-
-        let diffMinutes = max(0, (thisSeconds - nextSeconds) / 60)
-        return "+\(diffMinutes)m"
-    }
-
     // MARK: - State
 
     private func displayState(referenceDate: Date) -> DisplayState {
@@ -286,12 +276,13 @@ struct NextBusView: View {
             )
 
         case .scheduled(let time, let departureSecondsFromMidnight):
+            let remaining = Schedule.secondsRemaining(
+                until: departureSecondsFromMidnight,
+                from: currentSeconds
+            )
             return DisplayState(
                 nextDeparture: time,
-                countdownText: countdownString(
-                    until: departureSecondsFromMidnight,
-                    from: currentSeconds
-                ),
+                countdownText: CountdownFormatter.detailedString(forSeconds: remaining),
                 progressValue: Schedule.waitProgressFraction(
                     for: location,
                     dayType: dayType,
@@ -319,18 +310,6 @@ struct NextBusView: View {
                 )
             )
         }
-    }
-
-    private func countdownString(until departureSeconds: Int, from currentSeconds: Int) -> String {
-        let remaining = max(0, departureSeconds - currentSeconds)
-        let hours = remaining / 3600
-        let minutes = (remaining % 3600) / 60
-        let seconds = remaining % 60
-
-        if remaining < 3600 {
-            return String(format: "%dm %02ds", minutes, seconds)
-        }
-        return minutes == 0 ? "\(hours)h" : "\(hours)h \(minutes)m"
     }
 
 }
