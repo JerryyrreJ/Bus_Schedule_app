@@ -152,4 +152,41 @@ struct PreferenceStoreTests {
         let overlong = String(repeating: "a", count: 200)
         #expect(SharedStore.normalizedSourceDeviceID(overlong).count == 128)
     }
+
+    @Test("Watch sync payload parsing handles NSNumber, TimeInterval, missing keys, and applies safely")
+    func watchSyncPayloadParsingAndApplication() throws {
+        try withStore { defaults in
+            let store = PreferenceStore(defaults: defaults)
+            let rawPayload: [String: Any] = [
+                SharedStore.dayTypeOverrideKey: "saturday",
+                SharedStore.dayTypeOverrideUpdatedAtKey: NSNumber(value: 7),
+                SharedStore.dayTypeOverrideExpiresAtKey: TimeInterval(2000),
+                SharedStore.dayTypeOverrideSourceDeviceIDKey: "  watch\n-1  ",
+                SharedStore.primaryRouteKey: "phIParkingLot",
+                SharedStore.primaryRouteUpdatedAtKey: NSNumber(value: 4),
+                SharedStore.primaryRouteSourceDeviceIDKey: "\r\n",
+            ]
+
+            let parsed = WatchPreferenceSync.parsePayload(rawPayload)
+            #expect(parsed.overrideValue == "saturday")
+            #expect(parsed.overrideUpdatedAt == 7)
+            #expect(parsed.overrideExpiresAt == 2000)
+            #expect(parsed.overrideSourceDeviceID == "watch-1")
+            #expect(parsed.routeValue == "phIParkingLot")
+            #expect(parsed.routeUpdatedAt == 4)
+            #expect(parsed.routeSourceDeviceID == "unknown-device")
+
+            let applied = WatchPreferenceSync.applyParsedPayload(parsed, to: store)
+            #expect(applied.overrideApplied)
+            #expect(applied.routeApplied)
+            #expect(store.readOverride(for: Date(timeIntervalSince1970: 1500)) == .saturday)
+            #expect(store.primaryRoute == .phIParkingLot)
+
+            let emptyParsed = WatchPreferenceSync.parsePayload([:])
+            #expect(emptyParsed.overrideValue == nil)
+            #expect(emptyParsed.overrideUpdatedAt == 0)
+            #expect(emptyParsed.routeValue == nil)
+            #expect(emptyParsed.routeUpdatedAt == 0)
+        }
+    }
 }

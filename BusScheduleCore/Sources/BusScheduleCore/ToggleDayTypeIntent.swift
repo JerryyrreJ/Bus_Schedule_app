@@ -8,7 +8,6 @@
 //
 
 import AppIntents
-import WidgetKit
 
 public struct ToggleDayTypeIntent: AppIntent {
     public static let title: LocalizedStringResource = "Cycle Schedule Override"
@@ -29,7 +28,6 @@ public struct ToggleDayTypeIntent: AppIntent {
         let next = DayType.nextOverrideInCycle(from: current, currentAuto: auto)
 
         SharedStore.writeOverride(next, sourceDate: now)
-        WidgetCenter.shared.reloadAllTimelines()
 
         return .result()
     }

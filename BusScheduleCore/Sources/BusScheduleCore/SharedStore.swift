@@ -2,17 +2,17 @@
 //  SharedStore.swift
 //  BusScheduleCore
 //
-//  App Group-backed persistence for the manual day-type override, plus
-//  WatchConnectivity sync between the iPhone app family and the paired Watch.
-//  Each device reads/writes its own local App Group store; cross-device sync
-//  republishes the latest override state as a watch application context.
+//  App Group-backed persistence for the manual day-type override and
+//  preferred route. Each device reads/writes its own local App Group store;
+//  cross-device WatchConnectivity transport lives in WatchPreferenceSync.
 //
+//  NOTE: Personal-Apple-ID sideload builds can customize `appGroup` below
+//  (and in the .entitlements files) to match a personal developer team.
+//
+
 import Foundation
 import OSLog
 import WidgetKit
-#if canImport(WatchConnectivity)
-import WatchConnectivity
-#endif
 
 public enum SharedStore {
     public static let appGroup = "group.Jerry-Lu.Bus-Schedule"
@@ -81,7 +81,7 @@ public enum SharedStore {
             sourceDeviceID: localDeviceID(),
             expiresAt: expiresAt
         )
-        WatchPreferenceSync.shared.publishLocalPreferences()
+        WatchPreferenceSync.shared.publishLocalPreferences(transferComplication: true)
     }
 
     /// Returns the user's preferred route from the local App Group store.
@@ -95,7 +95,7 @@ public enum SharedStore {
     public static func writePrimaryRoute(_ route: Location) {
         let updatedAt = nextLogicalRevision(after: localPrimaryRouteUpdatedAt())
         applyPrimaryRoute(route, updatedAt: updatedAt, sourceDeviceID: localDeviceID())
-        WatchPreferenceSync.shared.publishLocalPreferences()
+        WatchPreferenceSync.shared.publishLocalPreferences(transferComplication: true)
     }
 
     /// Self-heal the override: if it expired at local midnight, became
@@ -282,7 +282,7 @@ public extension Notification.Name {
 
 // MARK: - DayType helpers
 
-    public extension DayType {
+public extension DayType {
     /// Auto-detect day type from calendar weekday. Holiday detection is
     /// intentionally absent — the manual override exists to compensate.
     static func automatic(for date: Date, calendar: Calendar = .current) -> DayType {
@@ -321,235 +321,4 @@ public extension Notification.Name {
         }
     }
 }
-
-#if canImport(WatchConnectivity)
-final class WatchPreferenceSync: NSObject, WCSessionDelegate, @unchecked Sendable {
-    static let shared = WatchPreferenceSync()
-
-    private let overridePayloadKey = SharedStore.dayTypeOverrideKey
-    private let overrideUpdatedAtPayloadKey = SharedStore.dayTypeOverrideUpdatedAtKey
-    private let overrideExpiresAtPayloadKey = SharedStore.dayTypeOverrideExpiresAtKey
-    private let overrideSourceDeviceIDPayloadKey = SharedStore.dayTypeOverrideSourceDeviceIDKey
-    private let routePayloadKey = SharedStore.primaryRouteKey
-    private let routeUpdatedAtPayloadKey = SharedStore.primaryRouteUpdatedAtKey
-    private let routeSourceDeviceIDPayloadKey = SharedStore.primaryRouteSourceDeviceIDKey
-    private let session = WCSession.default
-    private let lock = NSLock()
-    private var didStart = false
-    #if os(iOS)
-    private var didLogWatchAppUnavailable = false
-    #endif
-
-    private override init() {
-        super.init()
-    }
-
-    private var isAppExtension: Bool {
-        Bundle.main.bundleURL.pathExtension == "appex"
-    }
-
-    func start() {
-        guard !isAppExtension, WCSession.isSupported() else { return }
-        lock.lock()
-        let alreadyStarted = didStart
-        if !alreadyStarted {
-            didStart = true
-        }
-        lock.unlock()
-
-        guard !alreadyStarted else {
-            // Already wired up earlier in this process. If session is now
-            // activated, push the latest local state so any value written
-            // before activation completed still gets out.
-            if session.activationState == .activated {
-                publishLocalPreferences()
-            }
-            return
-        }
-
-        // Activation is async — do not call updateApplicationContext or read
-        // receivedApplicationContext until activationDidCompleteWith fires.
-        // Initial publish + apply-received both happen there.
-        session.delegate = self
-        session.activate()
-        print("[BusSchedule.WCSync] start() called, session.activate() pending")
-    }
-
-    func publishLocalPreferences() {
-        guard !isAppExtension, WCSession.isSupported() else { return }
-        ensureStartedForSend()
-        guard session.activationState == .activated else { return }
-
-        let payload: [String: Any] = [
-            overridePayloadKey: SharedStore.localOverrideValue(),
-            overrideUpdatedAtPayloadKey: SharedStore.localOverrideUpdatedAt(),
-            overrideExpiresAtPayloadKey: SharedStore.localOverrideExpiresAt(),
-            overrideSourceDeviceIDPayloadKey: SharedStore.localOverrideSourceDeviceID(),
-            routePayloadKey: SharedStore.localPrimaryRouteValue(),
-            routeUpdatedAtPayloadKey: SharedStore.localPrimaryRouteUpdatedAt(),
-            routeSourceDeviceIDPayloadKey: SharedStore.localPrimaryRouteSourceDeviceID()
-        ]
-
-        #if os(iOS)
-        let pairing = "paired=\(session.isPaired) installed=\(session.isWatchAppInstalled)"
-        #else
-        let pairing = "iosCounterpart=\(session.isCompanionAppInstalled)"
-        #endif
-        #if os(iOS)
-        guard session.isPaired, session.isWatchAppInstalled else {
-            logWatchAppUnavailableOnce()
-            return
-        }
-        resetWatchAppUnavailableLog()
-        #endif
-
-        print("[BusSchedule.WCSync] publish state=\(session.activationState.rawValue) \(pairing) route=\(SharedStore.localPrimaryRouteValue())@\(SharedStore.localPrimaryRouteUpdatedAt())#\(SharedStore.localPrimaryRouteSourceDeviceID()) override=\(SharedStore.localOverrideValue())@\(SharedStore.localOverrideUpdatedAt())#\(SharedStore.localOverrideSourceDeviceID()) exp=\(SharedStore.localOverrideExpiresAt())")
-
-        do {
-            try session.updateApplicationContext(payload)
-        } catch {
-            print("[BusSchedule.WCSync] updateApplicationContext threw: \(error)")
-        }
-
-        #if os(iOS)
-        if session.isPaired, session.isWatchAppInstalled {
-            session.transferCurrentComplicationUserInfo(payload)
-        }
-        #endif
-    }
-
-    func session(
-        _ session: WCSession,
-        activationDidCompleteWith activationState: WCSessionActivationState,
-        error: (any Error)?
-    ) {
-        print("[BusSchedule.WCSync] activated state=\(activationState.rawValue) error=\(String(describing: error))")
-        guard activationState == .activated else { return }
-        // Pull anything the counterpart pushed before we were ready, then push
-        // our own local state. Doing the publish here (rather than at the end
-        // of start()) is what guarantees our value actually reaches the other
-        // side — updateApplicationContext throws silently before activation.
-        applyReceivedContextIfPresent()
-        publishLocalPreferences()
-    }
-
-    #if os(iOS)
-    func sessionDidBecomeInactive(_ session: WCSession) {}
-
-    func sessionDidDeactivate(_ session: WCSession) {
-        session.activate()
-    }
-    #endif
-
-    func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
-        applyPayload(applicationContext)
-    }
-
-    func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
-        applyPayload(userInfo)
-    }
-
-    private func ensureStartedForSend() {
-        lock.lock()
-        let started = didStart
-        lock.unlock()
-
-        if !started {
-            start()
-        }
-    }
-
-    #if os(iOS)
-    private func logWatchAppUnavailableOnce() {
-        #if DEBUG
-        lock.lock()
-        let shouldLog = !didLogWatchAppUnavailable
-        if shouldLog {
-            didLogWatchAppUnavailable = true
-        }
-        lock.unlock()
-
-        if shouldLog {
-            print("[BusSchedule.WCSync] skip publish: paired=\(session.isPaired) installed=\(session.isWatchAppInstalled)")
-        }
-        #endif
-    }
-
-    private func resetWatchAppUnavailableLog() {
-        lock.lock()
-        didLogWatchAppUnavailable = false
-        lock.unlock()
-    }
-    #endif
-
-    private func applyReceivedContextIfPresent() {
-        applyPayload(session.receivedApplicationContext)
-    }
-
-    private func applyPayload(_ payload: [String: Any]) {
-        let overrideValue = payload[overridePayloadKey] as? String
-        let overrideUpdatedAt: TimeInterval
-        if let updatedAt = payload[overrideUpdatedAtPayloadKey] as? TimeInterval {
-            overrideUpdatedAt = updatedAt
-        } else if let updatedAtNumber = payload[overrideUpdatedAtPayloadKey] as? NSNumber {
-            overrideUpdatedAt = updatedAtNumber.doubleValue
-        } else {
-            overrideUpdatedAt = 0
-        }
-        let overrideExpiresAt: TimeInterval
-        if let expiresAt = payload[overrideExpiresAtPayloadKey] as? TimeInterval {
-            overrideExpiresAt = expiresAt
-        } else if let expiresAtNumber = payload[overrideExpiresAtPayloadKey] as? NSNumber {
-            overrideExpiresAt = expiresAtNumber.doubleValue
-        } else {
-            overrideExpiresAt = 0
-        }
-        let overrideSourceDeviceID = SharedStore.normalizedSourceDeviceID(
-            payload[overrideSourceDeviceIDPayloadKey] as? String
-        )
-        let routeValue = payload[routePayloadKey] as? String
-        let routeUpdatedAt: TimeInterval
-        if let updatedAt = payload[routeUpdatedAtPayloadKey] as? TimeInterval {
-            routeUpdatedAt = updatedAt
-        } else if let updatedAtNumber = payload[routeUpdatedAtPayloadKey] as? NSNumber {
-            routeUpdatedAt = updatedAtNumber.doubleValue
-        } else {
-            routeUpdatedAt = 0
-        }
-        let routeSourceDeviceID = SharedStore.normalizedSourceDeviceID(
-            payload[routeSourceDeviceIDPayloadKey] as? String
-        )
-
-        print("[BusSchedule.WCSync] received route=\(routeValue ?? "nil")@\(routeUpdatedAt)#\(routeSourceDeviceID) override=\(overrideValue ?? "nil")@\(overrideUpdatedAt)#\(overrideSourceDeviceID) exp=\(overrideExpiresAt)")
-
-        DispatchQueue.main.async {
-            if let overrideValue {
-                _ = SharedStore.applyIncomingOverrideValue(
-                    overrideValue,
-                    updatedAt: overrideUpdatedAt,
-                    sourceDeviceID: overrideSourceDeviceID,
-                    expiresAt: overrideExpiresAt
-                )
-            }
-            if let routeValue {
-                _ = SharedStore.applyIncomingPrimaryRouteValue(
-                    routeValue,
-                    updatedAt: routeUpdatedAt,
-                    sourceDeviceID: routeSourceDeviceID
-                )
-            }
-        }
-    }
-}
-#else
-final class WatchPreferenceSync: @unchecked Sendable {
-    static let shared = WatchPreferenceSync()
-
-    private init() {}
-
-    func start() {}
-
-    func publishLocalPreferences() {}
-}
-#endif
 
