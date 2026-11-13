@@ -7,8 +7,8 @@
 //  Each device reads/writes its own local App Group store; cross-device sync
 //  republishes the latest override state as a watch application context.
 //
-
 import Foundation
+import OSLog
 import WidgetKit
 #if canImport(WatchConnectivity)
 import WatchConnectivity
@@ -25,18 +25,26 @@ public enum SharedStore {
     public static let primaryRouteSourceDeviceIDKey = "primaryRouteSourceDeviceID"
     public static let syncDeviceIDKey = "syncDeviceID"
 
+    private final class DefaultsCache: @unchecked Sendable {
+        static let shared = DefaultsCache()
+        let defaults: UserDefaults
+
+        private init() {
+            let group = SharedStore.appGroup
+            if FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) != nil,
+               let suite = UserDefaults(suiteName: group) {
+                self.defaults = suite
+            } else {
+                Logger(subsystem: "Jerry-Lu.Bus-Schedule", category: "SharedStore").error(
+                    "App Group container unavailable for \(group, privacy: .public); falling back to process-local UserDefaults.standard"
+                )
+                self.defaults = .standard
+            }
+        }
+    }
+
     public static var localDefaults: UserDefaults {
-        guard FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: appGroup
-        ) != nil else {
-            preconditionFailure("App Group container unavailable: \(appGroup)")
-        }
-
-        guard let defaults = UserDefaults(suiteName: appGroup) else {
-            preconditionFailure("Shared UserDefaults unavailable for App Group: \(appGroup)")
-        }
-
-        return defaults
+        DefaultsCache.shared.defaults
     }
 
     private static var preferenceStore: PreferenceStore {
@@ -116,7 +124,7 @@ public enum SharedStore {
     }
 
     static func localOverrideUpdatedAt() -> TimeInterval {
-        localDefaults.double(forKey: dayTypeOverrideUpdatedAtKey)
+        preferenceStore.overrideRevision
     }
 
     static func localOverrideExpiresAt() -> TimeInterval {
@@ -134,7 +142,7 @@ public enum SharedStore {
     }
 
     static func localPrimaryRouteUpdatedAt() -> TimeInterval {
-        localDefaults.double(forKey: primaryRouteUpdatedAtKey)
+        preferenceStore.routeRevision
     }
 
     static func localPrimaryRouteSourceDeviceID() -> String {
@@ -148,8 +156,14 @@ public enum SharedStore {
     }
 
     static func localDeviceID() -> String {
-        if let existing = localDefaults.string(forKey: syncDeviceIDKey), !existing.isEmpty {
-            return existing
+        if let existing = localDefaults.string(forKey: syncDeviceIDKey) {
+            let normalized = normalizedSourceDeviceID(existing)
+            if normalized != "unknown-device" {
+                if normalized != existing {
+                    localDefaults.set(normalized, forKey: syncDeviceIDKey)
+                }
+                return normalized
+            }
         }
 
         let generated = UUID().uuidString
@@ -227,12 +241,21 @@ public enum SharedStore {
     }
 
     static func nextLogicalRevision(after current: TimeInterval) -> TimeInterval {
-        max(current + 1, 1)
+        guard current.isFinite, current >= 0, current <= PreferenceStore.maxSafeLogicalRevision else {
+            return 1
+        }
+        return max(current + 1, 1)
     }
 
     static func normalizedSourceDeviceID(_ sourceDeviceID: String?) -> String {
-        let trimmed = sourceDeviceID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return trimmed.isEmpty ? "unknown-device" : trimmed
+        guard let sourceDeviceID else { return "unknown-device" }
+        let strippedScalars = sourceDeviceID.unicodeScalars.filter {
+            !CharacterSet.controlCharacters.contains($0) && !CharacterSet.newlines.contains($0)
+        }
+        let cleaned = String(String.UnicodeScalarView(strippedScalars))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return "unknown-device" }
+        return String(cleaned.prefix(128))
     }
 
     static func compareIncoming(

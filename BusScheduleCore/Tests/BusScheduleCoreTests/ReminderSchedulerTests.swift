@@ -200,4 +200,92 @@ struct ReminderSchedulerTests {
         let active = try #require(f.scheduler.activeReminder)
         #expect(f.center.pending == [active.id])
     }
+
+    @Test("Scheduler init purges tampered or semantically invalid persisted reminders")
+    func initPurgesInvalidPersistedReminders() throws {
+        let f = ReminderFixture(); defer { f.cleanUp() }
+        let encoder = JSONEncoder()
+
+        let invalidSamples: [BusReminderScheduler.ActiveReminder] = [
+            // Wrong identifier prefix that could target non-reminder notifications
+            .init(
+                id: "arbitrary.notification.id",
+                locationRawValue: Location.phIINewCampus.rawValue,
+                dayTypeRawValue: DayType.weekday.rawValue,
+                departureTime: "08:10",
+                departureTimestamp: 1_800_000_600,
+                triggerTimestamp: 1_800_000_300,
+                leadMinutes: 5,
+                createdTimestamp: 1_800_000_000
+            ),
+            // Non-positive leadMinutes
+            .init(
+                id: BusReminderScheduler.identifierPrefix + "zero-lead",
+                locationRawValue: Location.phIINewCampus.rawValue,
+                dayTypeRawValue: DayType.weekday.rawValue,
+                departureTime: "08:10",
+                departureTimestamp: 1_800_000_600,
+                triggerTimestamp: 1_800_000_300,
+                leadMinutes: 0,
+                createdTimestamp: 1_800_000_000
+            ),
+            // Trigger at or after departure
+            .init(
+                id: BusReminderScheduler.identifierPrefix + "after-departure",
+                locationRawValue: Location.phIINewCampus.rawValue,
+                dayTypeRawValue: DayType.weekday.rawValue,
+                departureTime: "08:10",
+                departureTimestamp: 1_800_000_600,
+                triggerTimestamp: 1_800_000_600,
+                leadMinutes: 5,
+                createdTimestamp: 1_800_000_000
+            ),
+            // Unknown location raw value
+            .init(
+                id: BusReminderScheduler.identifierPrefix + "bad-location",
+                locationRawValue: "unknown",
+                dayTypeRawValue: DayType.weekday.rawValue,
+                departureTime: "08:10",
+                departureTimestamp: 1_800_000_600,
+                triggerTimestamp: 1_800_000_300,
+                leadMinutes: 5,
+                createdTimestamp: 1_800_000_000
+            ),
+        ]
+
+        for sample in invalidSamples {
+            let data = try encoder.encode(sample)
+            f.defaults.set(data, forKey: "activeNextBusReminder")
+            let restored = BusReminderScheduler(center: f.center, defaults: f.defaults)
+            #expect(restored.activeReminder == nil)
+            #expect(f.defaults.data(forKey: "activeNextBusReminder") == nil)
+        }
+    }
+
+    @Test("Scheduling rejects non-positive lead minutes or post-departure triggers")
+    func schedulingRejectsInvalidChoice() async throws {
+        let f = ReminderFixture(); defer { f.cleanUp() }
+        let negativeLeadChoice = BusReminderChoice(
+            leadMinutes: -5,
+            departureTime: "08:10",
+            departureDate: f.now.addingTimeInterval(300),
+            triggerDate: f.now.addingTimeInterval(600)
+        )
+        do {
+            try await f.schedule(negativeLeadChoice)
+            Issue.record("Invalid choice with non-positive leadMinutes was scheduled")
+        } catch BusReminderScheduler.SchedulingError.unavailableChoice { }
+
+        let zeroLeadChoice = BusReminderChoice(
+            leadMinutes: 0,
+            departureTime: "08:10",
+            departureDate: f.now.addingTimeInterval(300),
+            triggerDate: f.now.addingTimeInterval(150)
+        )
+        do {
+            try await f.schedule(zeroLeadChoice)
+            Issue.record("Invalid choice with zero leadMinutes was scheduled")
+        } catch BusReminderScheduler.SchedulingError.unavailableChoice { }
+        #expect(f.center.added.isEmpty)
+    }
 }

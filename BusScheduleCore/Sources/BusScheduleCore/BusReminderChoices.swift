@@ -64,12 +64,21 @@ public extension Schedule {
                                           second: 0, of: referenceDate) ?? referenceDate
 
         return sortedLeadMinutes.map { minutes in
+            guard minutes > 0 else {
+                return BusReminderChoice(
+                    leadMinutes: minutes,
+                    departureTime: time,
+                    departureDate: departureDate,
+                    triggerDate: nil
+                )
+            }
             let triggerDate = departureDate.addingTimeInterval(-TimeInterval(minutes * 60))
+            let isValidWindow = triggerDate > referenceDate && triggerDate < departureDate
             return BusReminderChoice(
                 leadMinutes: minutes,
                 departureTime: time,
                 departureDate: departureDate,
-                triggerDate: triggerDate > referenceDate ? triggerDate : nil
+                triggerDate: isValidWindow ? triggerDate : nil
             )
         }
     }

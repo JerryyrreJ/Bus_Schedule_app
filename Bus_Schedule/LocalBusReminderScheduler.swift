@@ -64,7 +64,9 @@ private final class SystemBusReminderNotificationCenter: BusReminderNotification
     }
 
     func addReminder(id: String, choice: BusReminderChoice, location: Location, dayType: DayType) async throws {
-        guard let departureTime = choice.departureTime, let triggerDate = choice.triggerDate else {
+        guard choice.leadMinutes > 0,
+              let departureTime = choice.departureTime,
+              let triggerDate = choice.triggerDate else {
             throw BusReminderScheduler.SchedulingError.unavailableChoice
         }
         let content = UNMutableNotificationContent()
@@ -85,7 +87,8 @@ private final class SystemBusReminderNotificationCenter: BusReminderNotification
     }
 
     func removeReminders(withIDs ids: [String]) {
-        guard !ids.isEmpty else { return }
-        center.removePendingNotificationRequests(withIdentifiers: ids)
+        let ownedIDs = ids.filter { $0.hasPrefix(BusReminderScheduler.identifierPrefix) }
+        guard !ownedIDs.isEmpty else { return }
+        center.removePendingNotificationRequests(withIdentifiers: ownedIDs)
     }
 }

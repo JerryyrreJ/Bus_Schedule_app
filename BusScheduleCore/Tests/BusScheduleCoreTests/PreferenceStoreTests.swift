@@ -97,4 +97,59 @@ struct PreferenceStoreTests {
             #expect(PreferenceStore(defaults: defaults).primaryRoute == .phIParkingLot)
         }
     }
+
+    @Test("Incoming overrides must specify positive expiry, and non-expiring corrupted overrides fail closed")
+    func nonExpiringAndCorruptedOverridesFailClosed() throws {
+        try withStore { defaults in
+            let store = PreferenceStore(defaults: defaults)
+            // Non-empty override with zero or negative expiry is rejected.
+            #expect(!store.applyIncomingOverride("saturday", revision: 1, source: "watch", expiresAt: 0))
+            #expect(!store.applyIncomingOverride("saturday", revision: 1, source: "watch", expiresAt: -10))
+            // Empty clearing override with positive expiry is rejected.
+            #expect(!store.applyIncomingOverride("", revision: 1, source: "watch", expiresAt: 1000))
+            #expect(store.overrideValue.isEmpty)
+
+            // Simulate corrupted/tampered UserDefaults holding a non-empty override with expiresAt == 0 or NaN.
+            defaults.set("saturday", forKey: SharedStore.dayTypeOverrideKey)
+            defaults.set(5.0, forKey: SharedStore.dayTypeOverrideUpdatedAtKey)
+            defaults.set(0.0, forKey: SharedStore.dayTypeOverrideExpiresAtKey)
+            #expect(store.isOverrideExpired(for: Date(timeIntervalSince1970: 500)))
+            #expect(store.readOverride(for: Date(timeIntervalSince1970: 500)) == nil)
+
+            defaults.set(Double.nan, forKey: SharedStore.dayTypeOverrideExpiresAtKey)
+            #expect(store.isOverrideExpired(for: Date(timeIntervalSince1970: 500)))
+            #expect(store.readOverride(for: Date(timeIntervalSince1970: 500)) == nil)
+        }
+    }
+
+    @Test("Logical revisions reject precision-loss bounds and recover from NaN or infinity")
+    func revisionPrecisionAndRecoveryBounds() throws {
+        try withStore { defaults in
+            let store = PreferenceStore(defaults: defaults)
+            let unsafeRevision = PreferenceStore.maxSafeLogicalRevision + 1
+            #expect(!store.applyIncomingOverride("saturday", revision: unsafeRevision, source: "watch", expiresAt: 1000))
+            #expect(!store.applyIncomingOverride("saturday", revision: .greatestFiniteMagnitude, source: "watch", expiresAt: 1000))
+            #expect(!store.applyIncomingRoute("phIParkingLot", revision: unsafeRevision, source: "watch"))
+
+            // Boundary at maxSafeLogicalRevision is accepted and local clock can still strictly increment by +1.
+            #expect(store.applyIncomingOverride("saturday", revision: PreferenceStore.maxSafeLogicalRevision, source: "watch", expiresAt: 1000))
+            let incremented = SharedStore.nextLogicalRevision(after: store.overrideRevision)
+            #expect(incremented == PreferenceStore.maxSafeLogicalRevision + 1)
+            #expect(incremented > store.overrideRevision)
+
+            // Corrupted NaN/infinite/negative local clocks self-heal to 1 instead of staying NaN/infinity.
+            #expect(SharedStore.nextLogicalRevision(after: .nan) == 1)
+            #expect(SharedStore.nextLogicalRevision(after: .infinity) == 1)
+            #expect(SharedStore.nextLogicalRevision(after: -5) == 1)
+        }
+    }
+
+    @Test("Source device ID normalization strips control characters and caps length")
+    func sourceDeviceIDSanitization() {
+        #expect(SharedStore.normalizedSourceDeviceID(nil) == "unknown-device")
+        #expect(SharedStore.normalizedSourceDeviceID("  \n\r\t  ") == "unknown-device")
+        #expect(SharedStore.normalizedSourceDeviceID("dev\n1\r\0id") == "dev1id")
+        let overlong = String(repeating: "a", count: 200)
+        #expect(SharedStore.normalizedSourceDeviceID(overlong).count == 128)
+    }
 }

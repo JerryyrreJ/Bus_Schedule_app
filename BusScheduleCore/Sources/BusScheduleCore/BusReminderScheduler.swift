@@ -24,6 +24,19 @@ public final class BusReminderScheduler {
         public var departureDate: Date { Date(timeIntervalSince1970: departureTimestamp) }
         public var triggerDate: Date { Date(timeIntervalSince1970: triggerTimestamp) }
 
+        public var isValid: Bool {
+            id.hasPrefix(BusReminderScheduler.identifierPrefix) &&
+                id.count > BusReminderScheduler.identifierPrefix.count &&
+                Location(rawValue: locationRawValue) != nil &&
+                DayType(rawValue: dayTypeRawValue) != nil &&
+                Schedule.secondsFromTimeString(departureTime) != nil &&
+                leadMinutes > 0 &&
+                departureTimestamp.isFinite &&
+                triggerTimestamp.isFinite &&
+                createdTimestamp.isFinite &&
+                triggerTimestamp < departureTimestamp
+        }
+
         public func matches(location: Location, departureDate: Date, referenceDate: Date = Date()) -> Bool {
             locationRawValue == location.rawValue &&
                 abs(self.departureDate.timeIntervalSince(departureDate)) < 1 &&
@@ -46,7 +59,7 @@ public final class BusReminderScheduler {
         }
     }
 
-    public static let identifierPrefix = "bus-schedule.next-departure."
+    public nonisolated static let identifierPrefix = "bus-schedule.next-departure."
     public private(set) var activeReminder: ActiveReminder?
 
     private let center: any BusReminderNotificationCenter
@@ -62,7 +75,11 @@ public final class BusReminderScheduler {
         self.defaults = defaults
         self.now = now
         if let data = defaults.data(forKey: activeReminderKey) {
-            self.activeReminder = try? JSONDecoder().decode(ActiveReminder.self, from: data)
+            if let decoded = try? JSONDecoder().decode(ActiveReminder.self, from: data), decoded.isValid {
+                self.activeReminder = decoded
+            } else {
+                defaults.removeObject(forKey: activeReminderKey)
+            }
         }
     }
 
@@ -141,8 +158,13 @@ public final class BusReminderScheduler {
     private func validate(_ choice: BusReminderChoice, version: UInt64) throws {
         try Task.checkCancellation()
         guard version == operationVersion else { throw CancellationError() }
-        guard choice.departureTime != nil, choice.departureDate != nil,
-              let triggerDate = choice.triggerDate, triggerDate > now() else {
+        guard choice.leadMinutes > 0,
+              let departureTime = choice.departureTime,
+              Schedule.secondsFromTimeString(departureTime) != nil,
+              let departureDate = choice.departureDate,
+              let triggerDate = choice.triggerDate,
+              triggerDate > now(),
+              triggerDate < departureDate else {
             throw SchedulingError.unavailableChoice
         }
     }

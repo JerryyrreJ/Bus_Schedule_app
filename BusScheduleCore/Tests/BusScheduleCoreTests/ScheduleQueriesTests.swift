@@ -634,5 +634,21 @@ struct ScheduleQueriesTests {
             currentSecondsFromMidnight: seconds(22, 35)
         ) == 0)
     }
+
+    @Test("Reminder choices reject zero or negative lead minutes")
+    func reminderChoicesRejectNonPositiveLeadMinutes() throws {
+        let date = try localDate(day: 6, hour: 8, minute: 0, second: 0)
+        let choices = Schedule.reminderChoices(
+            for: .phIINewCampus,
+            dayType: .weekday,
+            referenceDate: date,
+            leadMinutes: [-5, 0, 5],
+            calendar: calendar
+        )
+        #expect(choices.count == 3)
+        #expect(choices[0].leadMinutes == -5 && !choices[0].isAvailable)
+        #expect(choices[1].leadMinutes == 0 && !choices[1].isAvailable)
+        #expect(choices[2].leadMinutes == 5 && choices[2].isAvailable)
+    }
 }
 
