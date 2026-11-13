@@ -1,8 +1,15 @@
+//
+//  AdaptiveViewportLayout.swift
+//  BusScheduleCore
+//
+//  Posture-aware viewport classification for responsive iPhone/iPad/Foldable layouts.
+//
+
 import CoreGraphics
 
 /// Classifies the active scene viewport into posture-appropriate layout tiers
 /// without relying on `UIScreen.main` or device orientation APIs.
-enum AdaptiveViewportMode: Equatable {
+public enum AdaptiveViewportMode: Equatable, Sendable {
     /// Narrow single-column layout (standard iPhones, iPhone Duo outer cover
     /// portrait `466×678`, and narrow Split View).
     case singleColumn(isCompact: Bool)
@@ -20,7 +27,7 @@ enum AdaptiveViewportMode: Equatable {
     /// iPhone Duo unfolded book posture (`951×669`) and iPad regular windows.
     case bookSpread
 
-    static func resolve(size: CGSize) -> AdaptiveViewportMode {
+    public static func resolve(size: CGSize) -> AdaptiveViewportMode {
         let width = size.width
         let height = size.height
 

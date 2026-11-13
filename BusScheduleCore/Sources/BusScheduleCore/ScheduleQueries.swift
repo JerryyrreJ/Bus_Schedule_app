@@ -129,28 +129,14 @@ public extension Schedule {
         dayType: DayType,
         currentSecondsFromMidnight: Int
     ) -> String? {
-        let schedule = getCurrentSchedule(dayType)
-        for index in schedule.indices {
-            let busTime = schedule[index]
-            guard busTime.phI == BusScheduleStrings.returnImmediatelyToken,
-                  let startSeconds = secondsFromTimeString(busTime.phII),
-                  index + 1 < schedule.count,
-                  let endSeconds = secondsFromTimeString(schedule[index + 1].phII) else {
-                continue
-            }
-            guard currentSecondsFromMidnight >= startSeconds,
-                  currentSecondsFromMidnight < endSeconds else {
-                continue
-            }
-            return schedule[index + 1].phII
-        }
-        return nil
+        activeReturnImmediatelyWindow(
+            in: getCurrentSchedule(dayType),
+            currentSecondsFromMidnight: currentSecondsFromMidnight
+        )?.endTime
     }
 
     static func nextDayType(after referenceDate: Date) -> (dayType: DayType, date: Date) {
-        let calendar = Calendar.current
-        let tomorrow = calendar.date(byAdding: .day, value: 1, to: referenceDate) ?? referenceDate
-        return (DayType.automatic(for: tomorrow), tomorrow)
+        nextServiceDay(after: referenceDate, currentDayType: .weekday, isManualOverride: false)
     }
 
     static func nextServiceDay(
@@ -528,6 +514,27 @@ public enum CountdownFormatter {
         let hours = minutes / 60
         let mins = minutes % 60
         return mins == 0 ? "\(hours)h" : "\(hours)h \(mins)m"
+    }
+
+    /// Detailed app countdown: `"0m 42s"` / `"27m 15s"` under 1 hour, `"1h"` / `"1h 30m"` above 1 hour.
+    public static func detailedString(forSeconds seconds: Int) -> String {
+        let clamped = max(0, seconds)
+        let hours = clamped / 3600
+        let minutes = (clamped % 3600) / 60
+        let secs = clamped % 60
+        if clamped < 3600 {
+            return String(format: "%dm %02ds", minutes, secs)
+        }
+        return minutes == 0 ? "\(hours)h" : "\(hours)h \(minutes)m"
+    }
+
+    /// Relative offset from `baseTime` (`"HH:mm"`) to `targetTime` (`"HH:mm"`), e.g. `"+30m"`.
+    public static func relativeMinutesString(from baseTime: String, to targetTime: String) -> String {
+        guard let baseSeconds = Schedule.secondsFromTimeString(baseTime),
+              let targetSeconds = Schedule.secondsFromTimeString(targetTime) else {
+            return ""
+        }
+        return "+\(max(0, (targetSeconds - baseSeconds) / 60))m"
     }
 }
 

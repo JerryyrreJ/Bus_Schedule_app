@@ -14,16 +14,11 @@ struct WatchComplicationProvider: TimelineProvider {
     typealias Entry = ShuttleEntry
 
     func placeholder(in context: Context) -> ShuttleEntry {
-        ShuttleEntry(
-            date: Date(),
-            primaryRoute: .phIINewCampus,
-            dayType: .weekday,
-            isManualOverride: false
-        )
+        ShuttleProvider.placeholderEntry()
     }
 
     func getSnapshot(in context: Context, completion: @escaping (ShuttleEntry) -> Void) {
-        completion(snapshot(at: Date()))
+        completion(ShuttleProvider.snapshot(at: Date()))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<ShuttleEntry>) -> Void) {
@@ -32,16 +27,6 @@ struct WatchComplicationProvider: TimelineProvider {
             primaryRoute: SharedStore.readPrimaryRoute(),
             resolveDayType: { DayType.effective(for: $0) }
         ))
-    }
-
-    private func snapshot(at date: Date) -> ShuttleEntry {
-        let resolved = DayType.effective(for: date)
-        return ShuttleEntry(
-            date: date,
-            primaryRoute: SharedStore.readPrimaryRoute(),
-            dayType: resolved.dayType,
-            isManualOverride: resolved.isManualOverride
-        )
     }
 }
 

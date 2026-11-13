@@ -162,19 +162,16 @@ public enum Schedule {
         let schedule = getCurrentSchedule(dayType)
 
         if location == .phIParkingLot,
-           isReturnImmediatelyActive(in: schedule, currentSecondsFromMidnight: currentSecondsFromMidnight) {
+           activeReturnImmediatelyWindow(in: schedule, currentSecondsFromMidnight: currentSecondsFromMidnight) != nil {
             return .returnImmediately
         }
 
-        for busTime in schedule {
-            let timeString = location == .phIINewCampus ? busTime.phII : busTime.phI
-
-            guard let departureSeconds = secondsFromTimeString(timeString),
-                  departureSeconds > currentSecondsFromMidnight else {
-                continue
-            }
-
-            return .scheduled(time: timeString, departureSecondsFromMidnight: departureSeconds)
+        if let next = nextScheduledDeparture(
+            for: location,
+            dayType: dayType,
+            currentSecondsFromMidnight: currentSecondsFromMidnight
+        ) {
+            return .scheduled(time: next.time, departureSecondsFromMidnight: next.departureSecondsFromMidnight)
         }
 
         return .noMoreBuses
@@ -206,10 +203,10 @@ public enum Schedule {
         return results.count > 1 ? Array(results.dropFirst().prefix(limit)) : []
     }
 
-    private static func isReturnImmediatelyActive(
+    static func activeReturnImmediatelyWindow(
         in schedule: [BusTime],
         currentSecondsFromMidnight: Int
-    ) -> Bool {
+    ) -> (index: Int, endTime: String, endSeconds: Int)? {
         for index in schedule.indices {
             let busTime = schedule[index]
 
@@ -221,11 +218,11 @@ public enum Schedule {
             }
 
             if currentSecondsFromMidnight >= startSeconds && currentSecondsFromMidnight < endSeconds {
-                return true
+                return (index, schedule[index + 1].phII, endSeconds)
             }
         }
 
-        return false
+        return nil
     }
 
     public static func secondsFromTimeString(_ timeString: String) -> Int? {

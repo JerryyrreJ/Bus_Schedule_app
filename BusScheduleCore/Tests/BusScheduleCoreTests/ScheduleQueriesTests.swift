@@ -650,5 +650,20 @@ struct ScheduleQueriesTests {
         #expect(choices[1].leadMinutes == 0 && !choices[1].isAvailable)
         #expect(choices[2].leadMinutes == 5 && choices[2].isAvailable)
     }
+
+    @Test("Detailed countdown and relative minutes formatters handle boundaries cleanly")
+    func detailedAndRelativeCountdownFormatters() {
+        #expect(CountdownFormatter.detailedString(forSeconds: -10) == "0m 00s")
+        #expect(CountdownFormatter.detailedString(forSeconds: 0) == "0m 00s")
+        #expect(CountdownFormatter.detailedString(forSeconds: 65) == "1m 05s")
+        #expect(CountdownFormatter.detailedString(forSeconds: 3599) == "59m 59s")
+        #expect(CountdownFormatter.detailedString(forSeconds: 3600) == "1h")
+        #expect(CountdownFormatter.detailedString(forSeconds: 5400) == "1h 30m")
+
+        #expect(CountdownFormatter.relativeMinutesString(from: "08:10", to: "08:40") == "+30m")
+        #expect(CountdownFormatter.relativeMinutesString(from: "08:40", to: "08:10") == "+0m")
+        #expect(CountdownFormatter.relativeMinutesString(from: "invalid", to: "08:40").isEmpty)
+        #expect(CountdownFormatter.relativeMinutesString(from: "08:10", to: "25:00").isEmpty)
+    }
 }
 
