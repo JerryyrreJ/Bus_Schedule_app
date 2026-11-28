@@ -39,11 +39,11 @@ struct ShuttleHomeWidgetView: View {
     var body: some View {
         switch family {
         case .systemSmall:
-            SmallWidgetView(entry: entry.base)
+            SmallWidgetView(entry: entry.base, style: entry.style)
         case .systemMedium:
             MediumWidgetView(entry: entry.base, style: entry.style)
         default:
-            SmallWidgetView(entry: entry.base)
+            SmallWidgetView(entry: entry.base, style: entry.style)
         }
     }
 }
@@ -55,7 +55,7 @@ private func previewDate(
     hour: Int,
     minute: Int
 ) -> Date {
-    Calendar.current.date(
+    Schedule.campusCalendar.date(
         from: DateComponents(
             year: year,
             month: month,
@@ -85,14 +85,27 @@ private func previewEntry(
 }
 
 #if os(iOS)
-#Preview("Small · Morning", as: .systemSmall) {
+#Preview("Small · Board · Morning", as: .systemSmall) {
     ShuttleHomeWidget()
 } timeline: {
     previewEntry(
         date: previewDate(year: 2026, month: 5, day: 6, hour: 8, minute: 12),
         primaryRoute: .phIINewCampus,
         dayType: .weekday,
-        isManualOverride: false
+        isManualOverride: false,
+        style: .card
+    )
+}
+
+#Preview("Small · Minimal · Morning", as: .systemSmall) {
+    ShuttleHomeWidget()
+} timeline: {
+    previewEntry(
+        date: previewDate(year: 2026, month: 5, day: 6, hour: 8, minute: 12),
+        primaryRoute: .phIINewCampus,
+        dayType: .weekday,
+        isManualOverride: false,
+        style: .minimal
     )
 }
 

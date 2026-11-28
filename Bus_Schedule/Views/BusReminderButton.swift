@@ -18,7 +18,7 @@ struct BusReminderButton: View {
         if let referenceDateOverride {
             content(for: referenceDateOverride)
         } else {
-            TimelineView(.periodic(from: .now, by: 1)) { context in
+            TimelineView(.periodic(from: Schedule.alignedTimelineEpoch, by: 1)) { context in
                 content(for: context.date)
             }
         }

@@ -28,7 +28,7 @@ struct ShuttleWatchRectangular: Widget {
     let kind = "ShuttleWatchRectangular"
 
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: kind, provider: ShuttleProvider()) { entry in
+        StaticConfiguration(kind: kind, provider: WatchComplicationProvider()) { entry in
             WatchRectangularView(entry: entry)
                 .containerBackground(.clear, for: .widget)
         }
@@ -42,7 +42,7 @@ struct ShuttleWatchInline: Widget {
     let kind = "ShuttleWatchInline"
 
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: kind, provider: ShuttleProvider()) { entry in
+        StaticConfiguration(kind: kind, provider: WatchComplicationProvider()) { entry in
             WatchInlineView(entry: entry)
                 .containerBackground(.clear, for: .widget)
         }
@@ -57,7 +57,7 @@ struct ShuttleWatchCorner: Widget {
     let kind = "ShuttleWatchCorner"
 
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: kind, provider: ShuttleProvider()) { entry in
+        StaticConfiguration(kind: kind, provider: WatchComplicationProvider()) { entry in
             WatchCornerView(entry: entry)
                 .containerBackground(.clear, for: .widget)
         }

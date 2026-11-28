@@ -90,23 +90,8 @@ final class WatchPreferenceSync: NSObject, WCSessionDelegate, @unchecked Sendabl
         let shouldTransferComplication = consumePendingComplicationTransfer() || transferComplication
 
         // Snapshot local fields once so the log line and outgoing context match.
-        let overrideValue = SharedStore.localOverrideValue()
-        let overrideUpdatedAt = SharedStore.localOverrideUpdatedAt()
-        let overrideExpiresAt = SharedStore.localOverrideExpiresAt()
-        let overrideSourceDeviceID = SharedStore.localOverrideSourceDeviceID()
-        let routeValue = SharedStore.localPrimaryRouteValue()
-        let routeUpdatedAt = SharedStore.localPrimaryRouteUpdatedAt()
-        let routeSourceDeviceID = SharedStore.localPrimaryRouteSourceDeviceID()
-
-        let payload: [String: Any] = [
-            SharedStore.dayTypeOverrideKey: overrideValue,
-            SharedStore.dayTypeOverrideUpdatedAtKey: overrideUpdatedAt,
-            SharedStore.dayTypeOverrideExpiresAtKey: overrideExpiresAt,
-            SharedStore.dayTypeOverrideSourceDeviceIDKey: overrideSourceDeviceID,
-            SharedStore.primaryRouteKey: routeValue,
-            SharedStore.primaryRouteUpdatedAtKey: routeUpdatedAt,
-            SharedStore.primaryRouteSourceDeviceIDKey: routeSourceDeviceID
-        ]
+        let snapshot = Self.snapshotPayload(from: SharedStore.preferenceStore)
+        let payload = Self.encodePayload(snapshot)
 
         #if os(iOS)
         let pairingSummary = "paired=\(session.isPaired) installed=\(session.isWatchAppInstalled)"
@@ -115,7 +100,7 @@ final class WatchPreferenceSync: NSObject, WCSessionDelegate, @unchecked Sendabl
         #endif
 
         Self.logger.debug(
-            "publish state=\(self.session.activationState.rawValue, privacy: .public) \(pairingSummary, privacy: .public) route=\(routeValue, privacy: .public)@\(routeUpdatedAt, privacy: .public)#\(routeSourceDeviceID, privacy: .private) override=\(overrideValue, privacy: .public)@\(overrideUpdatedAt, privacy: .public)#\(overrideSourceDeviceID, privacy: .private) exp=\(overrideExpiresAt, privacy: .public) complication=\(shouldTransferComplication, privacy: .public)"
+            "publish state=\(self.session.activationState.rawValue, privacy: .public) \(pairingSummary, privacy: .public) route=\(snapshot.routeValue ?? "nil", privacy: .public)@\(snapshot.routeUpdatedAt, privacy: .public)#\(snapshot.routeSourceDeviceID, privacy: .private) override=\(snapshot.overrideValue ?? "nil", privacy: .public)@\(snapshot.overrideUpdatedAt, privacy: .public)#\(snapshot.overrideSourceDeviceID, privacy: .private) exp=\(snapshot.overrideExpiresAt, privacy: .public) complication=\(shouldTransferComplication, privacy: .public)"
         )
 
         do {
@@ -165,14 +150,15 @@ final class WatchPreferenceSync: NSObject, WCSessionDelegate, @unchecked Sendabl
     #endif
 
     func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
-        let received = Self.parsePayload(applicationContext)
-        DispatchQueue.main.async {
-            Self.applyParsedPayloadOnMain(received)
-        }
+        receivePayload(applicationContext)
     }
 
     func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
-        let received = Self.parsePayload(userInfo)
+        receivePayload(userInfo)
+    }
+
+    private func receivePayload(_ payload: [String: Any]) {
+        let received = Self.parsePayload(payload)
         DispatchQueue.main.async {
             Self.applyParsedPayloadOnMain(received)
         }
@@ -231,21 +217,7 @@ final class WatchPreferenceSync: NSObject, WCSessionDelegate, @unchecked Sendabl
         logger.debug(
             "received route=\(parsed.routeValue ?? "nil", privacy: .public)@\(parsed.routeUpdatedAt, privacy: .public)#\(parsed.routeSourceDeviceID, privacy: .private) override=\(parsed.overrideValue ?? "nil", privacy: .public)@\(parsed.overrideUpdatedAt, privacy: .public)#\(parsed.overrideSourceDeviceID, privacy: .private) exp=\(parsed.overrideExpiresAt, privacy: .public)"
         )
-        if let overrideValue = parsed.overrideValue {
-            _ = SharedStore.applyIncomingOverrideValue(
-                overrideValue,
-                updatedAt: parsed.overrideUpdatedAt,
-                sourceDeviceID: parsed.overrideSourceDeviceID,
-                expiresAt: parsed.overrideExpiresAt
-            )
-        }
-        if let routeValue = parsed.routeValue {
-            _ = SharedStore.applyIncomingPrimaryRouteValue(
-                routeValue,
-                updatedAt: parsed.routeUpdatedAt,
-                sourceDeviceID: parsed.routeSourceDeviceID
-            )
-        }
+        Self.applyParsedPayload(parsed, to: SharedStore.preferenceStore)
     }
 }
 #else
@@ -261,6 +233,35 @@ final class WatchPreferenceSync: @unchecked Sendable {
 #endif
 
 extension WatchPreferenceSync {
+    static func snapshotPayload(from store: PreferenceStore) -> WatchSyncPayload {
+        WatchSyncPayload(
+            overrideValue: store.overrideValue,
+            overrideUpdatedAt: store.overrideRevision,
+            overrideExpiresAt: store.overrideExpiresAt,
+            overrideSourceDeviceID: store.overrideSource,
+            routeValue: store.primaryRoute.rawValue,
+            routeUpdatedAt: store.routeRevision,
+            routeSourceDeviceID: store.routeSource
+        )
+    }
+
+    static func encodePayload(_ snapshot: WatchSyncPayload) -> [String: Any] {
+        var payload: [String: Any] = [
+            SharedStore.dayTypeOverrideUpdatedAtKey: snapshot.overrideUpdatedAt,
+            SharedStore.dayTypeOverrideExpiresAtKey: snapshot.overrideExpiresAt,
+            SharedStore.dayTypeOverrideSourceDeviceIDKey: snapshot.overrideSourceDeviceID,
+            SharedStore.primaryRouteUpdatedAtKey: snapshot.routeUpdatedAt,
+            SharedStore.primaryRouteSourceDeviceIDKey: snapshot.routeSourceDeviceID
+        ]
+        if let overrideValue = snapshot.overrideValue {
+            payload[SharedStore.dayTypeOverrideKey] = overrideValue
+        }
+        if let routeValue = snapshot.routeValue {
+            payload[SharedStore.primaryRouteKey] = routeValue
+        }
+        return payload
+    }
+
     static func parsePayload(_ payload: [String: Any]) -> WatchSyncPayload {
         WatchSyncPayload(
             overrideValue: payload[SharedStore.dayTypeOverrideKey] as? String,

@@ -15,9 +15,13 @@ public struct ShuttleInlineAccessoryView: View {
         self.entry = entry
     }
 
-    public var body: some View {
+    nonisolated public static func inlineContent(
+        for entry: ShuttleEntry,
+        isCompactWatch: Bool
+    ) -> (text: String, systemImage: String) {
         let state = entry.nextDepartureState(for: entry.primaryRoute)
-        let route = WidgetTheme.minimalRouteLabel(for: entry.primaryRoute)
+        let route = WidgetTheme.tightRouteLabel(for: entry.primaryRoute)
+        let separator = isCompactWatch ? " " : " · "
 
         switch state {
         case let .scheduled(_, departureSeconds):
@@ -25,23 +29,31 @@ public struct ShuttleInlineAccessoryView: View {
                 until: departureSeconds,
                 from: entry.currentSecondsFromMidnight
             )
-            Label(
-                "\(route) · \(CountdownFormatter.widgetString(forSeconds: remaining))",
-                systemImage: WidgetTheme.busSymbol
+            return (
+                "\(route)\(separator)\(CountdownFormatter.widgetString(forSeconds: remaining))",
+                WidgetTheme.busSymbol
             )
         case .returnImmediately:
-            Label("\(route) · \(BusScheduleStrings.loop)", systemImage: "arrow.triangle.2.circlepath")
-        case .noMoreBuses:
-            let nextDay = Schedule.nextServiceDay(
-                after: entry.date,
-                currentDayType: entry.dayType,
-                isManualOverride: entry.isManualOverride
+            return (
+                "\(route)\(separator)\(BusScheduleStrings.loop)",
+                "arrow.triangle.2.circlepath"
             )
-            let startText = Schedule.firstServiceStart(
-                for: entry.primaryRoute,
-                dayType: nextDay.dayType
-            )?.compactDisplayText ?? BusScheduleStrings.done
-            Label("\(route) · \(startText)", systemImage: "moon.fill")
+        case .noMoreBuses:
+            let startText = entry.tomorrowFirstServiceStart(for: entry.primaryRoute)?
+                .compactDisplayText ?? BusScheduleStrings.done
+            return (
+                "\(route)\(separator)\(startText)",
+                "moon.fill"
+            )
         }
+    }
+
+    public var body: some View {
+        #if os(watchOS)
+        let content = Self.inlineContent(for: entry, isCompactWatch: true)
+        #else
+        let content = Self.inlineContent(for: entry, isCompactWatch: false)
+        #endif
+        Label(content.text, systemImage: content.systemImage)
     }
 }

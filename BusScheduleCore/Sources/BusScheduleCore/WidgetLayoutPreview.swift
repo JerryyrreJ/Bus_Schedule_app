@@ -12,7 +12,7 @@ public enum WidgetLayoutPreview {
     }
 
     public static func entry(_ wait: Wait, route: Location = .phIINewCampus) -> ShuttleEntry {
-        let date = Calendar(identifier: .gregorian).date(
+        let date = Schedule.campusCalendar.date(
             from: DateComponents(year: 2026, month: 5, day: 6, hour: 12, minute: 6)
         ) ?? Date(timeIntervalSince1970: 1_778_040_360)
         var entry = ShuttleEntry(date: date, primaryRoute: route, dayType: .weekday, isManualOverride: false)

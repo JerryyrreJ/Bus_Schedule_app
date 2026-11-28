@@ -47,5 +47,18 @@ struct WidgetCountdownTests {
         }
         #expect(seconds - real.currentSecondsFromMidnight < 3600)
     }
+
+    @Test("Watch inline complication text stays compact across long overnight waits")
+    func watchInlineComplicationStaysCompact() {
+        for wait in WidgetLayoutPreview.Wait.allCases {
+            let entry = WidgetLayoutPreview.entry(wait)
+            let watchContent = ShuttleInlineAccessoryView.inlineContent(for: entry, isCompactWatch: true)
+            #expect(watchContent.text.hasPrefix("2→1 "))
+            #expect(watchContent.text.count <= 10)
+
+            let iosContent = ShuttleInlineAccessoryView.inlineContent(for: entry, isCompactWatch: false)
+            #expect(iosContent.text.hasPrefix("2→1 · "))
+        }
+    }
     #endif
 }

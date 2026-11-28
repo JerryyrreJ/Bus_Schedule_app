@@ -61,10 +61,7 @@ struct LockRectangularView: View {
                     .font(.system(size: 15, weight: .semibold, design: .rounded))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
-                if let deadline = Schedule.returnImmediatelyDeadline(
-                    dayType: entry.dayType,
-                    currentSecondsFromMidnight: entry.currentSecondsFromMidnight
-                ) {
+                if let deadline = entry.returnImmediatelyDeadline {
                     Text(BusScheduleStrings.loopActiveUntil(deadline))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
@@ -78,14 +75,7 @@ struct LockRectangularView: View {
                     .font(.system(size: 14.5, weight: .semibold, design: .rounded))
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
-                if let serviceStart = Schedule.firstServiceStart(
-                    for: entry.primaryRoute,
-                    dayType: Schedule.nextServiceDay(
-                        after: entry.date,
-                        currentDayType: entry.dayType,
-                        isManualOverride: entry.isManualOverride
-                    ).dayType
-                ) {
+                if let serviceStart = entry.tomorrowFirstServiceStart(for: entry.primaryRoute) {
                     Text(BusScheduleStrings.firstTomorrow(serviceStart.displayText))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
@@ -138,14 +128,7 @@ struct LockCircularView: View {
             case .noMoreBuses:
                 Image(systemName: "moon.fill")
                     .font(.system(size: 11.5, weight: .semibold))
-                if let serviceStart = Schedule.firstServiceStart(
-                    for: entry.primaryRoute,
-                    dayType: Schedule.nextServiceDay(
-                        after: entry.date,
-                        currentDayType: entry.dayType,
-                        isManualOverride: entry.isManualOverride
-                    ).dayType
-                ) {
+                if let serviceStart = entry.tomorrowFirstServiceStart(for: entry.primaryRoute) {
                     Text(serviceStart.compactDisplayText)
                         .font(.system(size: 12, weight: .semibold, design: .rounded))
                         .monospacedDigit()

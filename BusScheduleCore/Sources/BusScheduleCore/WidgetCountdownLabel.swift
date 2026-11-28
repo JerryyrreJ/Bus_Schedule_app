@@ -43,7 +43,7 @@ public struct WidgetCountdownLabel: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(caption) \(CountdownFormatter.string(forSeconds: seconds))")
+        .accessibilityLabel("\(caption) \(CountdownFormatter.widgetString(forSeconds: seconds))")
     }
 
     private var countdown: some View {

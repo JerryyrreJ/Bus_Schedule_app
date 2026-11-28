@@ -12,17 +12,27 @@ import BusScheduleCore
 struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var location: Location
-    @State private var dayType: DayType
-    @State private var isManualOverride: Bool
+    @State private var activeDayType: DayType
+    @State private var automaticDayType: DayType
+    @State private var isGlobalManualOverride: Bool
+    @State private var campusDayStart: Date
+    @State private var previewDayType: DayType? = nil
+    @State private var backgroundedAt: Date? = nil
+    @State private var isTimetablePresented: Bool = false
     @StateObject private var reminderScheduler: LocalBusReminderScheduler
     private let referenceDateOverride: Date?
     private let usesLiveStore: Bool
 
+    private static let previewAutoResetInterval: TimeInterval = 60
+
     init() {
+        let now = Date()
         _location = State(initialValue: SharedStore.readPrimaryRoute())
-        let effective = DayType.effective()
-        _dayType = State(initialValue: effective.dayType)
-        _isManualOverride = State(initialValue: effective.isManualOverride)
+        let effective = DayType.effective(for: now)
+        _activeDayType = State(initialValue: effective.dayType)
+        _automaticDayType = State(initialValue: DayType.automatic(for: now))
+        _isGlobalManualOverride = State(initialValue: effective.isManualOverride)
+        _campusDayStart = State(initialValue: Schedule.campusCalendar.startOfDay(for: now))
         _reminderScheduler = StateObject(wrappedValue: LocalBusReminderScheduler())
         referenceDateOverride = nil
         usesLiveStore = true
@@ -37,13 +47,24 @@ struct ContentView: View {
         previewDefaults: UserDefaults = .standard
     ) {
         _location = State(initialValue: previewLocation)
-        _dayType = State(initialValue: previewDayType)
-        _isManualOverride = State(initialValue: previewIsManualOverride)
+        _activeDayType = State(initialValue: previewDayType)
+        _automaticDayType = State(initialValue: DayType.automatic(for: previewDate))
+        _isGlobalManualOverride = State(initialValue: previewIsManualOverride)
+        _campusDayStart = State(initialValue: Schedule.campusCalendar.startOfDay(for: previewDate))
         _reminderScheduler = StateObject(wrappedValue: LocalBusReminderScheduler(defaults: previewDefaults))
         referenceDateOverride = previewDate
         usesLiveStore = false
     }
     #endif
+
+    private var displayedDayType: DayType {
+        previewDayType ?? activeDayType
+    }
+
+    private var isPreviewingOtherDay: Bool {
+        guard let previewDayType else { return false }
+        return previewDayType != activeDayType
+    }
 
     private var locationBinding: Binding<Location> {
         Binding(
@@ -57,19 +78,14 @@ struct ContentView: View {
         )
     }
 
-    private var dayTypeBinding: Binding<DayType> {
+    /// Selecting a different day type only previews it inside the app without
+    /// modifying Widgets or Apple Watch. Persisting a global override requires
+    /// explicitly tapping "Apply Today".
+    private var dayTypePreviewBinding: Binding<DayType> {
         Binding(
-            get: { dayType },
+            get: { displayedDayType },
             set: { newValue in
-                let reference = referenceDateOverride ?? Date()
-                let auto = DayType.automatic(for: reference)
-                dayType = newValue
-                isManualOverride = (newValue != auto)
-                if usesLiveStore {
-                    // SharedStore writes to App Group UserDefaults and republishes
-                    // the latest state to the paired Watch.
-                    SharedStore.writeOverride(newValue == auto ? nil : newValue, sourceDate: reference)
-                }
+                previewDayType = (newValue == activeDayType) ? nil : newValue
             }
         )
     }
@@ -95,20 +111,62 @@ struct ContentView: View {
             }
         }
         .background(Color(uiColor: .systemBackground))
+        .sheet(isPresented: $isTimetablePresented) {
+            TimetableSheetView(
+                location: locationBinding,
+                activeDayType: activeDayType,
+                automaticDayType: automaticDayType,
+                initialDayType: displayedDayType,
+                referenceDateOverride: referenceDateOverride
+            )
+        }
         .onAppear {
             guard usesLiveStore else { return }
             syncLiveState()
         }
+        .task(id: campusDayStart) {
+            guard usesLiveStore else { return }
+            let target = SharedStore.nextStartOfDay(after: campusDayStart)
+            while !Task.isCancelled {
+                let remaining = target.timeIntervalSinceNow
+                guard remaining > 0 else { break }
+                try? await Task.sleep(for: .seconds(min(remaining, 3600)))
+            }
+            guard !Task.isCancelled else { return }
+            let now = Date()
+            previewDayType = nil
+            applyEffectiveDayType(referenceDate: now)
+            await reminderScheduler.refresh(referenceDate: now)
+        }
         .onChange(of: scenePhase) { _, newValue in
-            guard usesLiveStore, newValue == .active else { return }
-            syncLiveState()
+            guard usesLiveStore else { return }
+            switch newValue {
+            case .background:
+                backgroundedAt = Date()
+            case .active:
+                if let leftAt = backgroundedAt,
+                   Date().timeIntervalSince(leftAt) >= Self.previewAutoResetInterval {
+                    previewDayType = nil
+                }
+                backgroundedAt = nil
+                syncLiveState()
+            default:
+                break
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification).receive(on: RunLoop.main)) { _ in
             guard usesLiveStore else { return }
+            previewDayType = nil
             applyEffectiveDayType()
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: RunLoop.main)) { _ in
             guard usesLiveStore else { return }
+            previewDayType = nil
+            applyEffectiveDayType()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange).receive(on: RunLoop.main)) { _ in
+            guard usesLiveStore else { return }
+            previewDayType = nil
             applyEffectiveDayType()
         }
         .onReceive(NotificationCenter.default.publisher(for: .primaryRouteDidChange).receive(on: RunLoop.main)) { _ in
@@ -117,8 +175,9 @@ struct ContentView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .dayTypeOverrideDidChange).receive(on: RunLoop.main)) { _ in
             guard usesLiveStore else { return }
-            // Fired when a synced override arrives from the counterpart device.
-            // Re-read the effective day type from SharedStore.
+            // Fired when a synced override arrives from the widget or Watch.
+            // Clear any transient local preview and reflect the active override.
+            previewDayType = nil
             applyEffectiveDayType()
         }
     }
@@ -128,7 +187,7 @@ struct ContentView: View {
     private func singleColumnBody(viewport: CGSize, isCompact: Bool) -> some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(spacing: 0) {
-                header(isCompact: isCompact)
+                header(isCompact: isCompact, showsTimetableButton: true)
                     .padding(.top, isCompact ? 10 : 20)
                     .padding(.horizontal, isCompact ? 20 : 24)
 
@@ -138,8 +197,7 @@ struct ContentView: View {
 
                 NextBusView(
                     location: location,
-                    dayType: dayType,
-                    isManualOverride: isManualOverride,
+                    dayType: displayedDayType,
                     isCompact: isCompact,
                     referenceDateOverride: referenceDateOverride
                 )
@@ -148,23 +206,21 @@ struct ContentView: View {
 
                 Spacer(minLength: isCompact ? 12 : 20)
 
-                BusReminderButton(
-                    location: location,
-                    dayType: dayType,
-                    scheduler: reminderScheduler,
-                    isCompact: isCompact,
-                    referenceDateOverride: referenceDateOverride
-                )
-                .padding(.horizontal, isCompact ? 16 : 20)
-                .padding(.bottom, isCompact ? 8 : 12)
+                if !isPreviewingOtherDay {
+                    BusReminderButton(
+                        location: location,
+                        dayType: activeDayType,
+                        scheduler: reminderScheduler,
+                        isCompact: isCompact,
+                        referenceDateOverride: referenceDateOverride
+                    )
+                    .padding(.horizontal, isCompact ? 16 : 20)
+                    .padding(.bottom, isCompact ? 8 : 12)
+                }
 
-                DayTypeToggleView(
-                    dayType: dayTypeBinding,
-                    isManualOverride: isManualOverride,
-                    isCompact: isCompact
-                )
-                .padding(.horizontal, isCompact ? 16 : 20)
-                .padding(.bottom, isCompact ? 12 : 20)
+                dayTypeToggle(isCompact: isCompact)
+                    .padding(.horizontal, isCompact ? 16 : 20)
+                    .padding(.bottom, isCompact ? 12 : 20)
             }
             .frame(maxWidth: 460)
             .frame(maxWidth: .infinity, minHeight: viewport.height, alignment: .top)
@@ -193,8 +249,7 @@ struct ContentView: View {
 
                     NextBusView(
                         location: location,
-                        dayType: dayType,
-                        isManualOverride: isManualOverride,
+                        dayType: displayedDayType,
                         isCompact: false,
                         heroFontSize: isTightHeight ? 80 : 88,
                         sectionSpacing: isTightHeight ? 20 : 28,
@@ -204,20 +259,18 @@ struct ContentView: View {
 
                     Spacer(minLength: isTightHeight ? 16 : 28)
 
-                    BusReminderButton(
-                        location: location,
-                        dayType: dayType,
-                        scheduler: reminderScheduler,
-                        isCompact: isTightHeight,
-                        referenceDateOverride: referenceDateOverride
-                    )
-                    .padding(.bottom, isTightHeight ? 8 : 12)
+                    if !isPreviewingOtherDay {
+                        BusReminderButton(
+                            location: location,
+                            dayType: activeDayType,
+                            scheduler: reminderScheduler,
+                            isCompact: isTightHeight,
+                            referenceDateOverride: referenceDateOverride
+                        )
+                        .padding(.bottom, isTightHeight ? 8 : 12)
+                    }
 
-                    DayTypeToggleView(
-                        dayType: dayTypeBinding,
-                        isManualOverride: isManualOverride,
-                        isCompact: isTightHeight
-                    )
+                    dayTypeToggle(isCompact: isTightHeight)
                 }
                 .frame(maxWidth: 440, minHeight: innerHeight, alignment: .top)
                 .frame(maxWidth: .infinity)
@@ -231,9 +284,9 @@ struct ContentView: View {
             // Right Page: Live Return Status + Paired Timetable Booklet
             DuoCompanionBoard(
                 location: locationBinding,
-                dayType: dayType,
-                isManualOverride: isManualOverride,
+                dayType: displayedDayType,
                 expandsVertically: true,
+                isPreviewOnly: isPreviewingOtherDay,
                 referenceDateOverride: referenceDateOverride
             )
             .frame(maxWidth: 450, maxHeight: .infinity)
@@ -259,8 +312,7 @@ struct ContentView: View {
 
                     NextBusView(
                         location: location,
-                        dayType: dayType,
-                        isManualOverride: isManualOverride,
+                        dayType: displayedDayType,
                         isCompact: false,
                         heroFontSize: 76,
                         sectionSpacing: 18,
@@ -270,19 +322,17 @@ struct ContentView: View {
                     .padding(.horizontal, 4)
 
                     VStack(spacing: 8) {
-                        BusReminderButton(
-                            location: location,
-                            dayType: dayType,
-                            scheduler: reminderScheduler,
-                            isCompact: true,
-                            referenceDateOverride: referenceDateOverride
-                        )
+                        if !isPreviewingOtherDay {
+                            BusReminderButton(
+                                location: location,
+                                dayType: activeDayType,
+                                scheduler: reminderScheduler,
+                                isCompact: true,
+                                referenceDateOverride: referenceDateOverride
+                            )
+                        }
 
-                        DayTypeToggleView(
-                            dayType: dayTypeBinding,
-                            isManualOverride: isManualOverride,
-                            isCompact: true
-                        )
+                        dayTypeToggle(isCompact: true)
                     }
                     .padding(.top, 16)
                 }
@@ -294,9 +344,9 @@ struct ContentView: View {
 
                 DuoCompanionBoard(
                     location: locationBinding,
-                    dayType: dayType,
-                    isManualOverride: isManualOverride,
+                    dayType: displayedDayType,
                     expandsVertically: false,
+                    isPreviewOnly: isPreviewingOtherDay,
                     referenceDateOverride: referenceDateOverride
                 )
             }
@@ -317,8 +367,12 @@ struct ContentView: View {
         return ScrollView(.vertical, showsIndicators: false) {
             HStack(alignment: .top, spacing: 24) {
                 VStack(spacing: 0) {
-                    header(isCompact: true)
-                        .padding(.horizontal, 4)
+                    header(
+                        isCompact: true,
+                        showsTimetableButton: true,
+                        iconOnlyTimetableButton: true
+                    )
+                    .padding(.horizontal, 4)
 
                     LocationToggleView(location: locationBinding, isCompact: true)
                         .padding(.top, 10)
@@ -327,8 +381,7 @@ struct ContentView: View {
 
                     NextBusView(
                         location: location,
-                        dayType: dayType,
-                        isManualOverride: isManualOverride,
+                        dayType: displayedDayType,
                         isCompact: true,
                         heroFontSize: 60,
                         sectionSpacing: 14,
@@ -343,10 +396,15 @@ struct ContentView: View {
 
                 CompactLandscapeCompanionColumn(
                     location: locationBinding,
-                    dayType: dayType,
-                    isManualOverride: isManualOverride,
+                    dayType: displayedDayType,
+                    activeDayType: activeDayType,
+                    automaticDayType: automaticDayType,
+                    isManualOverride: isGlobalManualOverride,
                     reminderScheduler: reminderScheduler,
-                    dayTypeBinding: dayTypeBinding,
+                    dayTypeBinding: dayTypePreviewBinding,
+                    onApplyToToday: applyDayTypeToToday,
+                    onBackToToday: exitPreview,
+                    onResetToAuto: resetOverrideToAuto,
                     referenceDateOverride: referenceDateOverride
                 )
                 .frame(maxWidth: .infinity, minHeight: innerHeight, alignment: .top)
@@ -359,25 +417,97 @@ struct ContentView: View {
         .scrollBounceBehavior(.basedOnSize)
     }
 
-    // MARK: - Header
+    // MARK: - Header & Shared Controls
 
-    private func header(isCompact: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(BusScheduleStrings.campusShuttle)
-                .font(.system(size: isCompact ? 12 : 13, weight: .medium))
-                .foregroundColor(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
+    private func header(
+        isCompact: Bool,
+        showsTimetableButton: Bool = false,
+        iconOnlyTimetableButton: Bool = false
+    ) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(BusScheduleStrings.campusShuttle)
+                    .font(.system(size: isCompact ? 12 : 13, weight: .medium))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
 
-            Text(routeLabel)
-                .font(.system(size: isCompact ? 22 : 26, weight: .bold, design: .rounded))
-                .foregroundColor(.primary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-                .animation(.easeInOut(duration: 0.25), value: location)
+                Text(routeLabel)
+                    .font(.system(size: isCompact ? 22 : 26, weight: .bold, design: .rounded))
+                    .foregroundColor(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .animation(.easeInOut(duration: 0.25), value: location)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if showsTimetableButton {
+                Button {
+                    isTimetablePresented = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "list.bullet.rectangle.portrait")
+                            .font(.system(size: isCompact ? 13 : 14, weight: .semibold))
+                        if !iconOnlyTimetableButton {
+                            Text(BusScheduleStrings.timetable)
+                                .font(.system(size: isCompact ? 12.5 : 13.5, weight: .semibold))
+                                .lineLimit(1)
+                        }
+                    }
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, iconOnlyTimetableButton ? 10 : (isCompact ? 11 : 13))
+                    .padding(.vertical, isCompact ? 7 : 8.5)
+                    .background(GlassCapsuleBackground(fallbackStroke: .subtleBorder))
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                    )
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(BusScheduleStrings.fullSchedule)
+            }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+    }
+
+    private func dayTypeToggle(isCompact: Bool) -> some View {
+        DayTypeToggleView(
+            dayType: dayTypePreviewBinding,
+            activeDayType: activeDayType,
+            automaticDayType: automaticDayType,
+            isManualOverride: isGlobalManualOverride,
+            isCompact: isCompact,
+            onApplyToToday: applyDayTypeToToday,
+            onBackToToday: exitPreview,
+            onResetToAuto: resetOverrideToAuto
+        )
+    }
+
+    private func applyDayTypeToToday(_ target: DayType) {
+        let reference = referenceDateOverride ?? Date()
+        let auto = DayType.automatic(for: reference)
+        activeDayType = target
+        isGlobalManualOverride = (target != auto)
+        previewDayType = nil
+        if usesLiveStore {
+            SharedStore.writeOverride(target == auto ? nil : target, sourceDate: reference)
+        }
+    }
+
+    private func resetOverrideToAuto() {
+        let reference = referenceDateOverride ?? Date()
+        let auto = DayType.automatic(for: reference)
+        activeDayType = auto
+        isGlobalManualOverride = false
+        previewDayType = nil
+        if usesLiveStore {
+            SharedStore.writeOverride(nil, sourceDate: reference)
+        }
+    }
+
+    private func exitPreview() {
+        previewDayType = nil
     }
 
     /// Resolve the effective day type from (persisted override) → (auto for today).
@@ -386,8 +516,10 @@ struct ContentView: View {
     private func applyEffectiveDayType(referenceDate: Date = Date()) {
         SharedStore.selfHealOverride(for: referenceDate)
         let resolved = DayType.effective(for: referenceDate)
-        dayType = resolved.dayType
-        isManualOverride = resolved.isManualOverride
+        activeDayType = resolved.dayType
+        automaticDayType = DayType.automatic(for: referenceDate)
+        isGlobalManualOverride = resolved.isManualOverride
+        campusDayStart = Schedule.campusCalendar.startOfDay(for: referenceDate)
     }
 
     private func applyRoutePreference() {
@@ -404,7 +536,7 @@ struct ContentView: View {
 
 #if DEBUG
 private func duoPreviewDate(hour: Int, minute: Int, second: Int = 18) -> Date {
-    Calendar.current.date(
+    Schedule.campusCalendar.date(
         from: DateComponents(year: 2026, month: 5, day: 6, hour: hour, minute: minute, second: second)
     ) ?? .now
 }

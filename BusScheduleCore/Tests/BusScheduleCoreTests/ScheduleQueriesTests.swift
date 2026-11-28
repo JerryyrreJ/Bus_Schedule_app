@@ -4,11 +4,9 @@ import Foundation
 
 @Suite("Schedule service start queries")
 struct ScheduleQueriesTests {
-    // Exercise the public local-time defaults without inheriting the user's calendar system.
+    // Exercise the canonical campus calendar without inheriting host timezone/calendar settings.
     private var calendar: Calendar {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = .current
-        return calendar
+        Schedule.campusCalendar
     }
 
     private func seconds(_ hour: Int, _ minute: Int, _ second: Int = 0) -> Int {
@@ -54,7 +52,6 @@ struct ScheduleQueriesTests {
             Schedule.firstServiceStart(for: .phIParkingLot, dayType: .weekday) ==
                 .returnImmediately(startTime: "07:30")
         )
-        #expect(Schedule.firstDeparture(for: .phIParkingLot, dayType: .weekday) == "09:00")
     }
 
     @Test("Weekend Phase I service starts with a scheduled departure")
@@ -177,6 +174,39 @@ struct ScheduleQueriesTests {
         expectScheduled(afterLoop, time: "09:00", seconds: seconds(9, 0))
     }
 
+    @Test("Return Immediately deadline returns the end of the full continuous loop block")
+    func returnImmediatelyDeadlineCoversEntireContinuousBlock() {
+        // Morning continuous block: 07:30 through 08:50 (across 7 consecutive loop rows)
+        for current in [
+            seconds(7, 30),
+            seconds(7, 55),
+            seconds(8, 12, 18),
+            seconds(8, 35),
+            seconds(8, 49, 59)
+        ] {
+            #expect(
+                Schedule.returnImmediatelyDeadline(
+                    dayType: .weekday,
+                    currentSecondsFromMidnight: current
+                ) == "08:50"
+            )
+        }
+        #expect(Schedule.returnImmediatelyDeadline(dayType: .weekday, currentSecondsFromMidnight: seconds(7, 29, 59)) == nil)
+        #expect(Schedule.returnImmediatelyDeadline(dayType: .weekday, currentSecondsFromMidnight: seconds(8, 50)) == nil)
+
+        // Midday continuous block: 13:40 through 14:10 (across 2 consecutive loop rows)
+        for current in [seconds(13, 40), seconds(13, 45), seconds(13, 55), seconds(14, 9, 59)] {
+            #expect(
+                Schedule.returnImmediatelyDeadline(
+                    dayType: .weekday,
+                    currentSecondsFromMidnight: current
+                ) == "14:10"
+            )
+        }
+        #expect(Schedule.returnImmediatelyDeadline(dayType: .weekday, currentSecondsFromMidnight: seconds(13, 39, 59)) == nil)
+        #expect(Schedule.returnImmediatelyDeadline(dayType: .weekday, currentSecondsFromMidnight: seconds(14, 10)) == nil)
+    }
+
     @Test("Next departure reports no more buses after the final departure")
     func nextDepartureReportsNoMoreBusesAfterFinalDeparture() {
         let finalApproaching = Schedule.nextDepartureState(
@@ -235,25 +265,27 @@ struct ScheduleQueriesTests {
     @Test("Refresh date reaches Return Immediately deadline")
     func refreshDateReachesReturnImmediatelyDeadline() throws {
         let calendar = self.calendar
-        let date = try #require(calendar.date(from: DateComponents(
-            year: 2026,
-            month: 5,
-            day: 7,
-            hour: 8,
-            minute: 45,
-            second: 0
-        )))
+        for (hour, minute) in [(7, 35), (8, 12), (8, 45)] {
+            let date = try #require(calendar.date(from: DateComponents(
+                year: 2026,
+                month: 5,
+                day: 7,
+                hour: hour,
+                minute: minute,
+                second: 0
+            )))
 
-        let refreshDate = try #require(Schedule.nextInterestingRefreshDate(
-            for: .phIParkingLot,
-            dayType: .weekday,
-            after: date
-        ))
+            let refreshDate = try #require(Schedule.nextInterestingRefreshDate(
+                for: .phIParkingLot,
+                dayType: .weekday,
+                after: date
+            ))
 
-        let components = calendar.dateComponents([.hour, .minute, .second], from: refreshDate)
-        #expect(components.hour == 8)
-        #expect(components.minute == 50)
-        #expect(components.second == 0)
+            let components = calendar.dateComponents([.hour, .minute, .second], from: refreshDate)
+            #expect(components.hour == 8)
+            #expect(components.minute == 50)
+            #expect(components.second == 0)
+        }
     }
 
     @Test("Refresh date follows minute boundary below one hour")
@@ -328,28 +360,13 @@ struct ScheduleQueriesTests {
     func nextServiceDayUsesAutomaticTypeAfterOverrideExpiration() throws {
         let friday = try localDate(day: 8, hour: 23)
 
-        let manual = Schedule.nextServiceDay(
-            after: friday,
-            currentDayType: .weekday,
-            isManualOverride: true
-        )
-        #expect(manual.dayType == .saturday)
+        let nextDay = Schedule.nextServiceDay(after: friday)
+        #expect(nextDay.dayType == .saturday)
 
-        let automatic = Schedule.nextServiceDay(
-            after: friday,
-            currentDayType: .weekday,
-            isManualOverride: false
-        )
-        #expect(automatic.dayType == .saturday)
-
-        let manualComponents = calendar.dateComponents([.year, .month, .day], from: manual.date)
-        let automaticComponents = calendar.dateComponents([.year, .month, .day], from: automatic.date)
-        #expect(manualComponents.year == 2026)
-        #expect(manualComponents.month == 5)
-        #expect(manualComponents.day == 9)
-        #expect(automaticComponents.year == 2026)
-        #expect(automaticComponents.month == 5)
-        #expect(automaticComponents.day == 9)
+        let nextComponents = calendar.dateComponents([.year, .month, .day], from: nextDay.date)
+        #expect(nextComponents.year == 2026)
+        #expect(nextComponents.month == 5)
+        #expect(nextComponents.day == 9)
     }
 
     @Test("Last departure returns final scheduled bus for weekday and weekend")
@@ -519,7 +536,7 @@ struct ScheduleQueriesTests {
 
     @Test("ShuttleProvider timeline aligns entries to exact minute boundaries without post-departure lag")
     func shuttleProviderTimelineAlignsToExactMinutes() throws {
-        let calendar = Calendar.current
+        let calendar = Schedule.campusCalendar
         let start = try localDate(day: 7, hour: 8, minute: 9, second: 37)
         let timeline = ShuttleProvider.makeTimeline(
             from: start,
@@ -578,8 +595,9 @@ struct ScheduleQueriesTests {
         #expect(body.contains("10"))
         #expect(!body.contains("%"))
 
-        #expect(BusScheduleStrings.last("22:10").contains("22:10"))
-        #expect(BusScheduleStrings.other("08:30").contains("08:30"))
+        #expect(BusScheduleStrings.lastTodayWas("22:10").contains("22:10"))
+        #expect(BusScheduleStrings.firstTomorrow("07:30").contains("07:30"))
+        #expect(BusScheduleStrings.until("08:50").contains("08:50"))
         #expect(BusScheduleStrings.runsLeft(10).contains("10"))
         #expect(!BusScheduleStrings.runsLeft(10).contains("%"))
         #expect(BusScheduleStrings.totalRuns(36).contains("36"))
@@ -664,6 +682,93 @@ struct ScheduleQueriesTests {
         #expect(CountdownFormatter.relativeMinutesString(from: "08:40", to: "08:10") == "+0m")
         #expect(CountdownFormatter.relativeMinutesString(from: "invalid", to: "08:40").isEmpty)
         #expect(CountdownFormatter.relativeMinutesString(from: "08:10", to: "25:00").isEmpty)
+    }
+
+    @Test("Binary departure index handles empty, single, duplicate, and extreme boundaries identically to linear scan")
+    func binarySearchHandlesEdgeCases() {
+        // Empty array
+        for probe in [-1, 0, 86_400] {
+            #expect(Schedule.firstDepartureIndex(in: [], after: probe) == 0)
+        }
+
+        // Single element
+        let single = [Schedule.ScheduledDeparture(time: "07:30", seconds: seconds(7, 30))]
+        #expect(Schedule.firstDepartureIndex(in: single, after: seconds(7, 29, 59)) == 0)
+        #expect(Schedule.firstDepartureIndex(in: single, after: seconds(7, 30)) == 1)
+        #expect(Schedule.firstDepartureIndex(in: single, after: seconds(7, 30, 1)) == 1)
+
+        // Duplicate timestamps — upper_bound skips all duplicates matching linear first/last semantics
+        let duplicates = [
+            Schedule.ScheduledDeparture(time: "08:00", seconds: seconds(8, 0)),
+            Schedule.ScheduledDeparture(time: "09:00", seconds: seconds(9, 0)),
+            Schedule.ScheduledDeparture(time: "09:00", seconds: seconds(9, 0)),
+            Schedule.ScheduledDeparture(time: "10:00", seconds: seconds(10, 0)),
+        ]
+        for probe in [
+            -10, 0,
+            seconds(7, 59, 59), seconds(8, 0), seconds(8, 0, 1),
+            seconds(8, 59, 59), seconds(9, 0), seconds(9, 0, 1),
+            seconds(9, 59, 59), seconds(10, 0), seconds(10, 0, 1),
+        ] {
+            let binaryIdx = Schedule.firstDepartureIndex(in: duplicates, after: probe)
+            let linearNext = duplicates.first { $0.seconds > probe }?.seconds
+            let binaryNext = binaryIdx < duplicates.count ? duplicates[binaryIdx].seconds : nil
+            #expect(binaryNext == linearNext)
+
+            let linearPrev = duplicates.last { $0.seconds <= probe }?.seconds
+            let binaryPrev = binaryIdx > 0 ? duplicates[binaryIdx - 1].seconds : nil
+            #expect(binaryPrev == linearPrev)
+        }
+
+        // Overflow-safe large limit in upcomingDepartures
+        let allAfterFirst = Schedule.upcomingDepartures(
+            for: .phIINewCampus,
+            dayType: .weekday,
+            currentSecondsFromMidnight: 0,
+            limit: Int.max
+        )
+        #expect(allAfterFirst.count == Schedule.weekday.count - 1)
+        #expect(allAfterFirst.first == "07:40")
+        #expect(allAfterFirst.last == "22:10")
+    }
+
+    @Test("Compiled schedules handle empty, trailing-loop, blank, and malformed rows safely")
+    func compiledScheduleEdgeCases() {
+        let empty = Schedule.compile([])
+        #expect(empty.phIIDepartures.isEmpty)
+        #expect(empty.phIDepartures.isEmpty)
+        #expect(empty.returnImmediatelyWindows.isEmpty)
+        #expect(empty.timetableRows.isEmpty)
+        #expect(empty.firstServiceStart(for: .phIINewCampus) == nil)
+        #expect(empty.firstServiceStart(for: .phIParkingLot) == nil)
+
+        let synthetic = Schedule.compile([
+            BusTime(id: 1, phII: "07:30", phI: ""),
+            BusTime(id: 2, phII: "08:00", phI: BusScheduleStrings.returnImmediatelyToken),
+        ])
+        #expect(synthetic.firstServiceStart(for: .phIINewCampus) == .scheduled(time: "07:30"))
+        #expect(synthetic.firstServiceStart(for: .phIParkingLot) == .returnImmediately(startTime: "08:00"))
+        #expect(synthetic.returnImmediatelyWindows.isEmpty)
+        #expect(synthetic.timetableRows.count == 2)
+        #expect(synthetic.timetableRows[1].loopEndSeconds == nil)
+        #expect(!synthetic.timetableRows[1].isLoopActive(at: seconds(8, 0)))
+        #expect(synthetic.timetableRows[1].isPhIPast(at: seconds(8, 0)))
+    }
+
+    @Test("UTF-8 time parser matches all 1,440 valid HH:mm values and rejects subtle non-ASCII/boundary inputs")
+    func timeParserExhaustiveAndUnicodeBoundaries() {
+        for hour in 0..<24 {
+            for minute in 0..<60 {
+                let text = "\(hour < 10 ? "0" : "")\(hour):\(minute < 10 ? "0" : "")\(minute)"
+                #expect(Schedule.secondsFromTimeString(text) == (hour * 60 + minute) * 60)
+            }
+        }
+
+        for invalid in [
+            "0\u{0301}8:30", "０８:３０", "/8:30", "0::30", "08-30", "08:3/", "08:3:", "é8:30", "一:3"
+        ] {
+            #expect(Schedule.secondsFromTimeString(invalid) == nil, "Expected nil for '\(invalid)'")
+        }
     }
 }
 

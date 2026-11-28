@@ -29,6 +29,10 @@ public struct BusTime: Identifiable, Sendable {
         self.phII = phII
         self.phI = phI
     }
+
+    public func timeString(for location: Location) -> String {
+        location == .phIINewCampus ? phII : phI
+    }
 }
 
 public enum NextDepartureState: Sendable {
@@ -38,6 +42,78 @@ public enum NextDepartureState: Sendable {
 }
 
 public enum Schedule {
+    /// BNBU shuttle schedules strictly follow China Standard Time (UTC+8, no DST).
+    public static let campusTimeZone: TimeZone =
+        TimeZone(identifier: "Asia/Shanghai") ?? TimeZone(secondsFromGMT: 8 * 3600)!
+
+    public static let campusCalendar: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = campusTimeZone
+        return calendar
+    }()
+
+    /// Fixed whole-second / whole-minute reference epoch for synchronized SwiftUI `TimelineView`s.
+    public static let alignedTimelineEpoch = Date(timeIntervalSinceReferenceDate: 0)
+
+    struct ScheduledDeparture: Sendable {
+        let time: String
+        let seconds: Int
+    }
+
+    struct ReturnImmediatelyWindow: Sendable {
+        let startSeconds: Int
+        let endTime: String
+        let endSeconds: Int
+    }
+
+    struct CompiledTimetableRow: Sendable {
+        let id: Int
+        let phIITime: String?
+        let phIISeconds: Int?
+        let phITime: String?
+        let phISeconds: Int?
+        let isPhIReturnImmediately: Bool
+        let loopEndSeconds: Int?
+
+        func isPhIIPast(at currentSecondsFromMidnight: Int) -> Bool {
+            phIISeconds.map { $0 <= currentSecondsFromMidnight } ?? true
+        }
+
+        func isPhIPast(at currentSecondsFromMidnight: Int) -> Bool {
+            if isPhIReturnImmediately {
+                guard let loopEndSeconds else { return true }
+                return currentSecondsFromMidnight >= loopEndSeconds
+            }
+            guard let phISeconds else { return true }
+            return phISeconds <= currentSecondsFromMidnight
+        }
+
+        func isLoopActive(at currentSecondsFromMidnight: Int) -> Bool {
+            guard isPhIReturnImmediately,
+                  let start = phIISeconds,
+                  let end = loopEndSeconds else {
+                return false
+            }
+            return currentSecondsFromMidnight >= start && currentSecondsFromMidnight < end
+        }
+    }
+
+    struct CompiledDaySchedule: Sendable {
+        let phIIDepartures: [ScheduledDeparture]
+        let phIDepartures: [ScheduledDeparture]
+        let returnImmediatelyWindows: [ReturnImmediatelyWindow]
+        let timetableRows: [CompiledTimetableRow]
+        let phIIFirstServiceStart: ServiceStart?
+        let phIFirstServiceStart: ServiceStart?
+
+        func departures(for location: Location) -> [ScheduledDeparture] {
+            location == .phIINewCampus ? phIIDepartures : phIDepartures
+        }
+
+        func firstServiceStart(for location: Location) -> ServiceStart? {
+            location == .phIINewCampus ? phIIFirstServiceStart : phIFirstServiceStart
+        }
+    }
     public static let weekday: [BusTime] = [
         BusTime(id: 1, phII: "07:30", phI: "Return Immediately"),
         BusTime(id: 2, phII: "07:40", phI: "Return Immediately"),
@@ -146,6 +222,10 @@ public enum Schedule {
         BusTime(id: 31, phII: "22:40", phI: "23:00")
     ]
 
+    private static let compiledWeekday = compile(weekday)
+    private static let compiledSaturday = compile(saturday)
+    private static let compiledSundayOrHoliday = compile(sundayOrHoliday)
+
     public static func getCurrentSchedule(_ dayType: DayType) -> [BusTime] {
         switch dayType {
         case .weekday:         return weekday
@@ -154,15 +234,21 @@ public enum Schedule {
         }
     }
 
+    static func compiled(_ dayType: DayType) -> CompiledDaySchedule {
+        switch dayType {
+        case .weekday:         return compiledWeekday
+        case .saturday:        return compiledSaturday
+        case .sundayOrHoliday: return compiledSundayOrHoliday
+        }
+    }
+
     public static func nextDepartureState(
         for location: Location,
         dayType: DayType,
         currentSecondsFromMidnight: Int
     ) -> NextDepartureState {
-        let schedule = getCurrentSchedule(dayType)
-
         if location == .phIParkingLot,
-           activeReturnImmediatelyWindow(in: schedule, currentSecondsFromMidnight: currentSecondsFromMidnight) != nil {
+           activeReturnImmediatelyWindow(for: dayType, currentSecondsFromMidnight: currentSecondsFromMidnight) != nil {
             return .returnImmediately
         }
 
@@ -183,59 +269,157 @@ public enum Schedule {
         currentSecondsFromMidnight: Int,
         limit: Int = 3
     ) -> [String] {
-        let schedule = getCurrentSchedule(dayType)
-        var results: [String] = []
+        guard limit > 0 else { return [] }
+        let departures = compiled(dayType).departures(for: location)
+        let firstUpcomingIndex = firstDepartureIndex(in: departures, after: currentSecondsFromMidnight) + 1
+        guard firstUpcomingIndex < departures.count else { return [] }
+        let count = min(limit, departures.count - firstUpcomingIndex)
+        return departures[firstUpcomingIndex..<(firstUpcomingIndex + count)].map(\.time)
+    }
 
-        for busTime in schedule {
-            let timeString = location == .phIINewCampus ? busTime.phII : busTime.phI
-
-            guard let departureSeconds = secondsFromTimeString(timeString),
-                  departureSeconds > currentSecondsFromMidnight else {
-                continue
-            }
-
-            results.append(timeString)
-            if results.count >= limit + 1 {
-                break
+    /// Binary search returning the smallest index in sorted `departures` whose
+    /// `seconds` is strictly greater than `currentSecondsFromMidnight`, or
+    /// `departures.count` if no later departure exists.
+    static func firstDepartureIndex(
+        in departures: [ScheduledDeparture],
+        after currentSecondsFromMidnight: Int
+    ) -> Int {
+        var low = 0
+        var high = departures.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if departures[mid].seconds <= currentSecondsFromMidnight {
+                low = mid + 1
+            } else {
+                high = mid
             }
         }
-
-        return results.count > 1 ? Array(results.dropFirst().prefix(limit)) : []
+        return low
     }
 
     static func activeReturnImmediatelyWindow(
-        in schedule: [BusTime],
+        for dayType: DayType,
         currentSecondsFromMidnight: Int
-    ) -> (index: Int, endTime: String, endSeconds: Int)? {
-        for index in schedule.indices {
-            let busTime = schedule[index]
-
-            guard busTime.phI == BusScheduleStrings.returnImmediatelyToken,
-                  let startSeconds = secondsFromTimeString(busTime.phII),
-                  index + 1 < schedule.count,
-                  let endSeconds = secondsFromTimeString(schedule[index + 1].phII) else {
-                continue
-            }
-
-            if currentSecondsFromMidnight >= startSeconds && currentSecondsFromMidnight < endSeconds {
-                return (index, schedule[index + 1].phII, endSeconds)
-            }
+    ) -> ReturnImmediatelyWindow? {
+        compiled(dayType).returnImmediatelyWindows.first {
+            currentSecondsFromMidnight >= $0.startSeconds && currentSecondsFromMidnight < $0.endSeconds
         }
-
-        return nil
     }
 
     public static func secondsFromTimeString(_ timeString: String) -> Int? {
-        let components = timeString.split(separator: ":")
+        let utf8 = timeString.utf8
+        guard utf8.count == 5 else { return nil }
 
-        guard components.count == 2,
-              let hour = Int(components[0]),
-              let minute = Int(components[1]),
-              (0..<24).contains(hour),
-              (0..<60).contains(minute) else {
+        var index = utf8.startIndex
+        let h1 = utf8[index]; utf8.formIndex(after: &index)
+        let h2 = utf8[index]; utf8.formIndex(after: &index)
+        let colon = utf8[index]; utf8.formIndex(after: &index)
+        let m1 = utf8[index]; utf8.formIndex(after: &index)
+        let m2 = utf8[index]
+
+        let zero = UInt8(ascii: "0")
+        let nine = UInt8(ascii: "9")
+        guard colon == UInt8(ascii: ":"),
+              h1 >= zero, h1 <= nine,
+              h2 >= zero, h2 <= nine,
+              m1 >= zero, m1 <= nine,
+              m2 >= zero, m2 <= nine else {
             return nil
         }
 
+        let hour = Int(h1 - zero) * 10 + Int(h2 - zero)
+        let minute = Int(m1 - zero) * 10 + Int(m2 - zero)
+        guard hour < 24, minute < 60 else { return nil }
+
         return (hour * 60 + minute) * 60
+    }
+
+    static func compile(_ schedule: [BusTime]) -> CompiledDaySchedule {
+        var phIIDepartures: [ScheduledDeparture] = []
+        var phIDepartures: [ScheduledDeparture] = []
+        var windows: [ReturnImmediatelyWindow] = []
+        var timetableRows: [CompiledTimetableRow] = []
+        var phIIFirstServiceStart: ServiceStart?
+        var phIFirstServiceStart: ServiceStart?
+
+        phIIDepartures.reserveCapacity(schedule.count)
+        phIDepartures.reserveCapacity(schedule.count)
+        timetableRows.reserveCapacity(schedule.count)
+
+        let parsedPhIISeconds = schedule.map { secondsFromTimeString($0.phII) }
+
+        for index in schedule.indices {
+            let busTime = schedule[index]
+            let isLoop = busTime.phI == BusScheduleStrings.returnImmediatelyToken
+            let phIISeconds = parsedPhIISeconds[index]
+            let phIITime = phIISeconds != nil ? busTime.phII : nil
+
+            if let phIISeconds {
+                phIIDepartures.append(ScheduledDeparture(time: busTime.phII, seconds: phIISeconds))
+                if phIIFirstServiceStart == nil {
+                    phIIFirstServiceStart = .scheduled(time: busTime.phII)
+                }
+            }
+
+            let phISeconds = isLoop ? nil : secondsFromTimeString(busTime.phI)
+            let phITime = phISeconds != nil ? busTime.phI : nil
+
+            if let phISeconds {
+                phIDepartures.append(ScheduledDeparture(time: busTime.phI, seconds: phISeconds))
+                if phIFirstServiceStart == nil {
+                    phIFirstServiceStart = .scheduled(time: busTime.phI)
+                }
+            } else if isLoop, phIISeconds != nil, phIFirstServiceStart == nil {
+                phIFirstServiceStart = .returnImmediately(startTime: busTime.phII)
+            }
+
+            let loopEndSeconds: Int? = (isLoop && index + 1 < schedule.count)
+                ? parsedPhIISeconds[index + 1]
+                : nil
+
+            timetableRows.append(CompiledTimetableRow(
+                id: busTime.id,
+                phIITime: phIITime,
+                phIISeconds: phIISeconds,
+                phITime: phITime,
+                phISeconds: phISeconds,
+                isPhIReturnImmediately: isLoop,
+                loopEndSeconds: loopEndSeconds
+            ))
+        }
+
+        var index = schedule.startIndex
+        while index < schedule.endIndex {
+            guard timetableRows[index].isPhIReturnImmediately else {
+                index += 1
+                continue
+            }
+
+            let blockStartIndex = index
+            while index < schedule.endIndex && timetableRows[index].isPhIReturnImmediately {
+                index += 1
+            }
+
+            guard index < schedule.endIndex,
+                  let startSeconds = parsedPhIISeconds[blockStartIndex],
+                  let endSeconds = parsedPhIISeconds[index] else {
+                continue
+            }
+
+            windows.append(ReturnImmediatelyWindow(
+                startSeconds: startSeconds,
+                endTime: schedule[index].phII,
+                endSeconds: endSeconds
+            ))
+        }
+
+        return CompiledDaySchedule(
+            phIIDepartures: phIIDepartures,
+            phIDepartures: phIDepartures,
+            returnImmediatelyWindows: windows,
+            timetableRows: timetableRows,
+            phIIFirstServiceStart: phIIFirstServiceStart,
+            phIFirstServiceStart: phIFirstServiceStart
+        )
     }
 }

@@ -22,13 +22,12 @@ struct WatchContentView: View {
     @Environment(\.isLuminanceReduced) private var isLuminanceReduced
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: isLuminanceReduced ? 60 : 1)) { context in
+        TimelineView(.periodic(from: Schedule.alignedTimelineEpoch, by: isLuminanceReduced ? 60 : 1)) { context in
             let resolved = DayType.effective(for: context.date)
             renderedContent(
                 at: context.date,
                 route: primaryRoute,
                 resolvedDayType: resolved.dayType,
-                isManualOverride: resolved.isManualOverride,
                 luminanceReduced: isLuminanceReduced
             )
             .id(refreshToken)
@@ -42,6 +41,10 @@ struct WatchContentView: View {
             syncLiveState()
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: RunLoop.main)) { _ in
+            applyEffectiveDayType()
+            refreshToken &+= 1
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange).receive(on: RunLoop.main)) { _ in
             applyEffectiveDayType()
             refreshToken &+= 1
         }
@@ -59,7 +62,6 @@ struct WatchContentView: View {
         at date: Date,
         route: Location,
         resolvedDayType: DayType,
-        isManualOverride: Bool,
         luminanceReduced: Bool
     ) -> some View {
         let currentSeconds = Schedule.secondsFromMidnight(for: date)
@@ -98,8 +100,6 @@ struct WatchContentView: View {
                     noMoreBusesBlock(
                         date: date,
                         route: route,
-                        resolvedDayType: resolvedDayType,
-                        isManualOverride: isManualOverride,
                         isCompact: isCompact
                     )
                 }
@@ -169,11 +169,11 @@ struct WatchContentView: View {
             currentSecondsFromMidnight: currentSeconds,
             limit: 2
         )
-        let progress = waitProgress(
-            route: route,
-            currentSeconds: currentSeconds,
-            departureSeconds: departureSeconds,
-            dayType: dayType
+        let progress = Schedule.waitProgressFraction(
+            for: route,
+            dayType: dayType,
+            currentSecondsFromMidnight: currentSeconds,
+            beforeFirstFallbackWindowSeconds: 1800
         )
         let barColor = WidgetTheme.countdownColor(for: urgency, location: route)
         let countdownText = luminanceReduced
@@ -242,25 +242,6 @@ struct WatchContentView: View {
             .monospacedDigit()
             .foregroundStyle(color)
             .lineLimit(1)
-    }
-
-    /// Fraction in [0, 1] describing how far we are between the previous
-    /// departure and the next one. If there is no previous departure today
-    /// (we're before the first bus), falls back to a 30-minute imminence
-    /// scale so the bar still has meaning.
-    private func waitProgress(route: Location, currentSeconds: Int, departureSeconds: Int, dayType: DayType) -> Double {
-        if let prev = Schedule.previousDepartureSeconds(
-            for: route,
-            dayType: dayType,
-            currentSecondsFromMidnight: currentSeconds
-        ), departureSeconds > prev {
-            let total = Double(departureSeconds - prev)
-            let elapsed = Double(currentSeconds - prev)
-            return min(1, max(0, elapsed / total))
-        }
-        // Fallback: imminence over a 30-minute window.
-        let remaining = Double(max(0, departureSeconds - currentSeconds))
-        return min(1, max(0, 1 - remaining / 1800))
     }
 
     @ViewBuilder
@@ -371,16 +352,9 @@ struct WatchContentView: View {
     private func noMoreBusesBlock(
         date: Date,
         route: Location,
-        resolvedDayType: DayType,
-        isManualOverride: Bool,
         isCompact: Bool
     ) -> some View {
-        let nextDay = Schedule.nextServiceDay(
-            after: date,
-            currentDayType: resolvedDayType,
-            isManualOverride: isManualOverride
-        )
-        let serviceStart = Schedule.firstServiceStart(for: route, dayType: nextDay.dayType)
+        let serviceStart = Schedule.tomorrowFirstServiceStart(for: route, after: date)
 
         Text(BusScheduleStrings.serviceEnded)
             .font(.system(size: isCompact ? 18 : 20, weight: .semibold, design: .rounded))

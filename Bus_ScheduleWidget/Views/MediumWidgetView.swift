@@ -55,21 +55,12 @@ struct MediumWidgetView: View {
         return entry.upcomingDepartures(for: entry.primaryRoute, limit: 1).isEmpty
     }
 
-    // Tomorrow follows automatic detection because today's override expires at midnight.
-    private var nextServiceDayType: DayType {
-        Schedule.nextServiceDay(
-            after: entry.date,
-            currentDayType: entry.dayType,
-            isManualOverride: entry.isManualOverride
-        ).dayType
-    }
-
     private var primaryTomorrowServiceStart: ServiceStart? {
-        Schedule.firstServiceStart(for: entry.primaryRoute, dayType: nextServiceDayType)
+        entry.tomorrowFirstServiceStart(for: entry.primaryRoute)
     }
 
     private var oppositeTomorrowServiceStart: ServiceStart? {
-        Schedule.firstServiceStart(for: oppositeRoute, dayType: nextServiceDayType)
+        entry.tomorrowFirstServiceStart(for: oppositeRoute)
     }
 
     private var primaryLastToday: String? {
@@ -287,10 +278,7 @@ struct MediumWidgetView: View {
 
             case .returnImmediately:
                 boardEyebrow(BusScheduleStrings.loopUntil)
-                if let deadline = Schedule.returnImmediatelyDeadline(
-                    dayType: entry.dayType,
-                    currentSecondsFromMidnight: entry.currentSecondsFromMidnight
-                ) {
+                if let deadline = entry.returnImmediatelyDeadline {
                     Text(deadline)
                         .font(.system(size: m.highlightTimeSize, weight: .bold, design: .rounded))
                         .monospacedDigit()

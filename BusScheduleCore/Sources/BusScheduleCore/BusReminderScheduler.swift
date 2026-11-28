@@ -120,16 +120,15 @@ public final class BusReminderScheduler {
         try await center.ensureAuthorization()
         try validate(choice, version: version)
         let existingIDs = await center.pendingReminderIDs()
-        try validate(choice, version: version)
+        let validated = try validate(choice, version: version)
 
         let id = Self.identifierPrefix + UUID().uuidString
-        guard let departureTime = choice.departureTime,
-              let departureDate = choice.departureDate,
-              let triggerDate = choice.triggerDate else { throw SchedulingError.unavailableChoice }
         let active = ActiveReminder(
             id: id, locationRawValue: location.rawValue, dayTypeRawValue: dayType.rawValue,
-            departureTime: departureTime, departureTimestamp: departureDate.timeIntervalSince1970,
-            triggerTimestamp: triggerDate.timeIntervalSince1970, leadMinutes: choice.leadMinutes,
+            departureTime: validated.departureTime,
+            departureTimestamp: validated.departureDate.timeIntervalSince1970,
+            triggerTimestamp: validated.triggerDate.timeIntervalSince1970,
+            leadMinutes: choice.leadMinutes,
             createdTimestamp: now().timeIntervalSince1970
         )
         // Prepare persistence before adding so encoding failure cannot leave an orphan.
@@ -155,7 +154,11 @@ public final class BusReminderScheduler {
         clearActiveReminder()
     }
 
-    private func validate(_ choice: BusReminderChoice, version: UInt64) throws {
+    @discardableResult
+    private func validate(
+        _ choice: BusReminderChoice,
+        version: UInt64
+    ) throws -> (departureTime: String, departureDate: Date, triggerDate: Date) {
         try Task.checkCancellation()
         guard version == operationVersion else { throw CancellationError() }
         guard choice.leadMinutes > 0,
@@ -167,6 +170,7 @@ public final class BusReminderScheduler {
               triggerDate < departureDate else {
             throw SchedulingError.unavailableChoice
         }
+        return (departureTime, departureDate, triggerDate)
     }
 
     private func clearActiveReminder() {

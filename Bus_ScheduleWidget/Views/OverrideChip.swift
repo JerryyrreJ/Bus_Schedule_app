@@ -26,19 +26,20 @@ struct OverrideChip: View {
                 Text("· \(label)")
                     .font(.system(size: 10.5, weight: .semibold))
                 if isManualOverride {
-                    Image(systemName: "arrow.uturn.backward")
+                    Image(systemName: "arrow.clockwise")
                         .font(.system(size: 8, weight: .bold))
-                        .opacity(0.7)
+                        .opacity(0.75)
                 }
             }
             .lineLimit(1)
             .minimumScaleFactor(0.8)
-            .padding(.horizontal, isManualOverride ? 7 : 2)
-            .padding(.vertical, 2.5)
+            .padding(.horizontal, isManualOverride ? 7 : 5)
+            .padding(.vertical, 3)
             .background(
-                Capsule().fill(isManualOverride ? Color.accentColor.opacity(0.18) : Color.clear)
+                Capsule().fill(isManualOverride ? Color.indigo.opacity(0.18) : Color.primary.opacity(0.05))
             )
-            .foregroundStyle(isManualOverride ? Color.accentColor : Color.secondary)
+            .foregroundStyle(isManualOverride ? Color.indigo : Color.secondary)
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
     }

@@ -189,4 +189,122 @@ struct PreferenceStoreTests {
             #expect(emptyParsed.routeUpdatedAt == 0)
         }
     }
+
+    @Test("Self-healing expired, redundant, or corrupted overrides preserves sync revision and prevents midnight race")
+    func selfHealOverridePreservesRevisionAndPreventsRace() throws {
+        try withStore { watchDefaults in
+            try withStore { phoneDefaults in
+                var notifications = 0
+                let watchStore = PreferenceStore(defaults: watchDefaults, overrideDidChange: { notifications += 1 })
+                let phoneStore = PreferenceStore(defaults: phoneDefaults)
+
+                let fridayNight = try #require(Schedule.campusCalendar.date(
+                    from: DateComponents(year: 2026, month: 5, day: 8, hour: 23, minute: 30)
+                ))
+                let saturdayMidnight = SharedStore.nextStartOfDay(after: fridayNight)
+
+                // Both devices start synced at rev 5 with an override expiring at Saturday 00:00.
+                watchStore.applyOverride("sundayOrHoliday", revision: 5, source: "phone", expiresAt: saturdayMidnight.timeIntervalSince1970)
+                phoneStore.applyOverride("sundayOrHoliday", revision: 5, source: "phone", expiresAt: saturdayMidnight.timeIntervalSince1970)
+                notifications = 0
+
+                // After midnight, Watch self-heals expired override locally without bumping revision or notifying.
+                #expect(watchStore.selfHealOverride(for: saturdayMidnight))
+                #expect(watchStore.overrideValue.isEmpty)
+                #expect(watchStore.overrideExpiresAt == 0)
+                #expect(watchStore.overrideRevision == 5)
+                #expect(watchStore.overrideSource == "phone")
+                #expect(notifications == 0)
+                #expect(!watchStore.selfHealOverride(for: saturdayMidnight))
+
+                // Replaying the stale expired rev 5 message cannot resurrect the cleared override.
+                #expect(!watchStore.applyIncomingOverride(
+                    "sundayOrHoliday",
+                    revision: 5,
+                    source: "phone",
+                    expiresAt: saturdayMidnight.timeIntervalSince1970
+                ))
+                #expect(watchStore.overrideValue.isEmpty)
+
+                // Concurrently on Saturday, iPhone sets a fresh override at rev 6; Watch's rev 5 cannot clobber it.
+                let sundayMidnight = SharedStore.nextStartOfDay(after: saturdayMidnight)
+                phoneStore.applyOverride("weekday", revision: 6, source: "phone", expiresAt: sundayMidnight.timeIntervalSince1970)
+                #expect(!phoneStore.applyIncomingOverride("", revision: 5, source: "phone", expiresAt: 0))
+                #expect(phoneStore.readOverride(for: saturdayMidnight) == .weekday)
+                #expect(watchStore.applyIncomingOverride("weekday", revision: 6, source: "phone", expiresAt: sundayMidnight.timeIntervalSince1970))
+                #expect(watchStore.readOverride(for: saturdayMidnight) == .weekday)
+
+                // Redundant override (matches Saturday auto) is also healed cleanly.
+                let mondayNoon = try #require(Schedule.campusCalendar.date(
+                    from: DateComponents(year: 2026, month: 5, day: 11, hour: 12)
+                ))
+                let tuesdayMidnight = SharedStore.nextStartOfDay(after: mondayNoon)
+                watchStore.applyOverride("weekday", revision: 7, source: "watch", expiresAt: tuesdayMidnight.timeIntervalSince1970)
+                #expect(watchStore.selfHealOverride(for: mondayNoon))
+                #expect(watchStore.overrideValue.isEmpty)
+                #expect(watchStore.overrideRevision == 7)
+            }
+        }
+    }
+
+    @Test("OverrideSnapshot resolves expiration and auto-redundancy identically to live reads")
+    func overrideSnapshotBoundaries() throws {
+        try withStore { defaults in
+            let store = PreferenceStore(defaults: defaults)
+            let fridayNoon = try #require(Schedule.campusCalendar.date(
+                from: DateComponents(year: 2026, month: 5, day: 8, hour: 12)
+            ))
+            let saturdayMidnight = SharedStore.nextStartOfDay(after: fridayNoon)
+
+            // Empty store snapshot falls back to auto
+            let emptySnap = store.overrideSnapshot()
+            let emptyResolved = emptySnap.effectiveDayType(for: fridayNoon)
+            #expect(emptyResolved.dayType == .weekday)
+            #expect(!emptyResolved.isManualOverride)
+
+            // Active Saturday override on Friday expires at Saturday 00:00
+            store.applyOverride("saturday", revision: 1, source: "phone", expiresAt: saturdayMidnight.timeIntervalSince1970)
+            let activeSnap = store.overrideSnapshot()
+            let beforeMidnight = activeSnap.effectiveDayType(for: saturdayMidnight.addingTimeInterval(-1))
+            #expect(beforeMidnight.dayType == .saturday)
+            #expect(beforeMidnight.isManualOverride)
+
+            let atMidnight = activeSnap.effectiveDayType(for: saturdayMidnight)
+            #expect(atMidnight.dayType == .saturday)
+            #expect(!atMidnight.isManualOverride)
+
+            // Redundant weekday override on Friday is treated as automatic (not manual)
+            store.applyOverride("weekday", revision: 2, source: "phone", expiresAt: saturdayMidnight.timeIntervalSince1970)
+            let redundantSnap = store.overrideSnapshot()
+            let redundantResolved = redundantSnap.effectiveDayType(for: fridayNoon)
+            #expect(redundantResolved.dayType == .weekday)
+            #expect(!redundantResolved.isManualOverride)
+        }
+    }
+
+    @Test("Watch sync payload round-trips cleanly from source PreferenceStore to peer store")
+    func watchSyncPayloadEncodeDecodeRoundTrip() throws {
+        try withStore { phoneDefaults in
+            try withStore { watchDefaults in
+                let phoneStore = PreferenceStore(defaults: phoneDefaults)
+                let watchStore = PreferenceStore(defaults: watchDefaults)
+
+                phoneStore.applyOverride("sundayOrHoliday", revision: 4, source: "phone-1", expiresAt: 5000)
+                phoneStore.applyRoute(.phIParkingLot, revision: 3, source: "phone-1")
+
+                let snapshot = WatchPreferenceSync.snapshotPayload(from: phoneStore)
+                let encoded = WatchPreferenceSync.encodePayload(snapshot)
+                let parsed = WatchPreferenceSync.parsePayload(encoded)
+                #expect(parsed == snapshot)
+
+                let applied = WatchPreferenceSync.applyParsedPayload(parsed, to: watchStore)
+                #expect(applied.overrideApplied)
+                #expect(applied.routeApplied)
+                #expect(watchStore.readOverride(for: Date(timeIntervalSince1970: 4999)) == .sundayOrHoliday)
+                #expect(watchStore.primaryRoute == .phIParkingLot)
+                #expect(watchStore.overrideRevision == 4)
+                #expect(watchStore.routeRevision == 3)
+            }
+        }
+    }
 }

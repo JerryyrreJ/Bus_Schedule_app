@@ -17,7 +17,7 @@ private func previewDate(
     hour: Int,
     minute: Int
 ) -> Date {
-    Calendar.current.date(
+    Schedule.campusCalendar.date(
         from: DateComponents(
             year: year,
             month: month,

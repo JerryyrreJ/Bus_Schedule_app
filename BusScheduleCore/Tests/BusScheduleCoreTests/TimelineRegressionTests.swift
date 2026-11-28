@@ -97,18 +97,16 @@ struct TimelineRegressionTests {
         let nextDayEntry = try #require(timeline.entries.first { $0.date == midnight })
         #expect(nextDayEntry.dayType == .weekday)
         #expect(!nextDayEntry.isManualOverride)
-        let tomorrow = Schedule.nextServiceDay(after: now, currentDayType: .saturday,
-                                               isManualOverride: true, calendar: calendar)
+        let tomorrow = Schedule.nextServiceDay(after: now, calendar: calendar)
         #expect(tomorrow.dayType == nextDayEntry.dayType)
-        #expect(Schedule.firstDeparture(for: .phIINewCampus, dayType: tomorrow.dayType) == "07:30")
+        #expect(Schedule.firstServiceStart(for: .phIINewCampus, dayType: tomorrow.dayType) == .scheduled(time: "07:30"))
     }
 
     @Test("Tomorrow calculation crosses year end and month end")
     func calendarRollovers() throws {
         for (year, month, day, nextYear, nextMonth, nextDay) in [(2026, 12, 31, 2027, 1, 1), (2026, 2, 28, 2026, 3, 1)] {
             let now = try #require(calendar.date(from: DateComponents(year: year, month: month, day: day, hour: 23)))
-            let next = Schedule.nextServiceDay(after: now, currentDayType: .saturday,
-                                               isManualOverride: true, calendar: calendar)
+            let next = Schedule.nextServiceDay(after: now, calendar: calendar)
             let components = calendar.dateComponents([.year, .month, .day], from: next.date)
             #expect(components.year == nextYear)
             #expect(components.month == nextMonth)
@@ -148,5 +146,21 @@ struct TimelineRegressionTests {
                                                           currentSecondsFromMidnight: time) == time)
             }
         }
+    }
+
+    @Test("Complication timeline resolves day type once per emitted entry without redundant lookups")
+    func complicationTimelineResolvesDayTypeOncePerEntry() throws {
+        let now = try date(hour: 8, minute: 0)
+        var calls = 0
+        let timeline = ShuttleProvider.makeComplicationTimeline(
+            from: now,
+            primaryRoute: .phIParkingLot,
+            calendar: calendar
+        ) { _ in
+            calls += 1
+            return (.weekday, false)
+        }
+        #expect(timeline.entries.count > 1)
+        #expect(calls == timeline.entries.count)
     }
 }

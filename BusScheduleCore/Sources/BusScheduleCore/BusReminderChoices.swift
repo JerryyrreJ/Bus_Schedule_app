@@ -39,7 +39,7 @@ public extension Schedule {
         dayType: DayType,
         referenceDate: Date,
         leadMinutes: [Int] = defaultReminderLeadMinutes,
-        calendar: Calendar = .current
+        calendar: Calendar = campusCalendar
     ) -> [BusReminderChoice] {
         let sortedLeadMinutes = leadMinutes.sorted()
         let currentSeconds = secondsFromMidnight(for: referenceDate, calendar: calendar)
@@ -48,6 +48,10 @@ public extension Schedule {
             for: location,
             dayType: dayType,
             currentSecondsFromMidnight: currentSeconds
+        ), let departureDate = date(
+            atSecondsFromMidnight: departureSeconds,
+            on: referenceDate,
+            calendar: calendar
         ) else {
             return sortedLeadMinutes.map {
                 BusReminderChoice(
@@ -58,10 +62,6 @@ public extension Schedule {
                 )
             }
         }
-
-        let departureDate = calendar.date(bySettingHour: departureSeconds / 3600,
-                                          minute: departureSeconds % 3600 / 60,
-                                          second: 0, of: referenceDate) ?? referenceDate
 
         return sortedLeadMinutes.map { minutes in
             guard minutes > 0 else {

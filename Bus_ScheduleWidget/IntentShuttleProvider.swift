@@ -8,7 +8,6 @@
 //
 
 import WidgetKit
-import SwiftUI
 import BusScheduleCore
 
 struct StyledShuttleEntry: TimelineEntry {

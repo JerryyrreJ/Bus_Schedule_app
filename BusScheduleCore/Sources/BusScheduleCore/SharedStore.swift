@@ -47,7 +47,7 @@ public enum SharedStore {
         DefaultsCache.shared.defaults
     }
 
-    private static var preferenceStore: PreferenceStore {
+    static var preferenceStore: PreferenceStore {
         PreferenceStore(
             defaults: localDefaults,
             overrideDidChange: {
@@ -61,6 +61,8 @@ public enum SharedStore {
         )
     }
 
+    private static let disallowedDeviceIDScalars = CharacterSet.controlCharacters.union(.newlines)
+
     /// Returns the persisted manual override from the local App Group store
     /// (nil = follow auto). Manual overrides expire at the next local midnight.
     /// Cross-device convergence is handled by WatchConnectivity writing the
@@ -72,13 +74,14 @@ public enum SharedStore {
     /// Persist a manual override. Pass nil to clear. Writes locally and then
     /// republishes the latest state to the paired Watch when possible.
     public static func writeOverride(_ dayType: DayType?, sourceDate: Date = Date()) {
+        let store = preferenceStore
         let value = dayType?.rawValue ?? ""
-        let updatedAt = nextLogicalRevision(after: localOverrideUpdatedAt())
+        let updatedAt = nextLogicalRevision(after: store.overrideRevision)
         let expiresAt = dayType.map { _ in nextStartOfDay(after: sourceDate).timeIntervalSince1970 } ?? 0
-        applyOverrideValue(
+        store.applyOverride(
             value,
-            updatedAt: updatedAt,
-            sourceDeviceID: localDeviceID(),
+            revision: updatedAt,
+            source: localDeviceID(),
             expiresAt: expiresAt
         )
         WatchPreferenceSync.shared.publishLocalPreferences(transferComplication: true)
@@ -87,72 +90,30 @@ public enum SharedStore {
     /// Returns the user's preferred route from the local App Group store.
     /// Defaults to Phase II -> Phase I when unset.
     public static func readPrimaryRoute() -> Location {
-        let localValue = localDefaults.string(forKey: primaryRouteKey) ?? ""
-        return Location(rawValue: localValue) ?? .phIINewCampus
+        preferenceStore.primaryRoute
     }
 
     /// Persist the latest chosen route and republish it to the paired device.
     public static func writePrimaryRoute(_ route: Location) {
-        let updatedAt = nextLogicalRevision(after: localPrimaryRouteUpdatedAt())
-        applyPrimaryRoute(route, updatedAt: updatedAt, sourceDeviceID: localDeviceID())
+        let store = preferenceStore
+        let updatedAt = nextLogicalRevision(after: store.routeRevision)
+        store.applyRoute(route, revision: updatedAt, source: localDeviceID())
         WatchPreferenceSync.shared.publishLocalPreferences(transferComplication: true)
     }
 
-    /// Self-heal the override: if it expired at local midnight, became
-    /// redundant, or contains an invalid raw value, drop it. Call from main
-    /// apps on launch / foreground / midnight rollover. Don't call from a
-    /// TimelineProvider — that's snapshot work, side-effect free.
-    public static func selfHealOverride(for date: Date = Date()) {
-        let rawValue = localOverrideValue()
-        guard !rawValue.isEmpty else { return }
-
-        let auto = DayType.automatic(for: date)
-        let storedOverride = DayType(rawValue: rawValue)
-        if storedOverride == nil || isOverrideExpired(for: date) || storedOverride == auto {
-            writeOverride(nil)
-        }
+    /// Self-heal the override: if it expired at campus midnight, became
+    /// redundant, or contains an invalid raw value, drop it locally without
+    /// advancing the sync revision. Call from main apps on launch / foreground /
+    /// midnight rollover. Don't call from a TimelineProvider — that's snapshot
+    /// work, side-effect free.
+    public static func selfHealOverride(for date: Date = Date(), calendar: Calendar = Schedule.campusCalendar) {
+        _ = preferenceStore.selfHealOverride(for: date, calendar: calendar)
     }
 
     /// Start cross-device sync via WatchConnectivity. Idempotent — safe to
     /// call from each foreground app's init.
     public static func startWatchSync() {
         WatchPreferenceSync.shared.start()
-    }
-
-    static func localOverrideValue() -> String {
-        localDefaults.string(forKey: dayTypeOverrideKey) ?? ""
-    }
-
-    static func localOverrideUpdatedAt() -> TimeInterval {
-        preferenceStore.overrideRevision
-    }
-
-    static func localOverrideExpiresAt() -> TimeInterval {
-        preferenceStore.overrideExpiresAt
-    }
-
-    static func localOverrideSourceDeviceID() -> String {
-        normalizedSourceDeviceID(
-            localDefaults.string(forKey: dayTypeOverrideSourceDeviceIDKey)
-        )
-    }
-
-    static func localPrimaryRouteValue() -> String {
-        localDefaults.string(forKey: primaryRouteKey) ?? Location.phIINewCampus.rawValue
-    }
-
-    static func localPrimaryRouteUpdatedAt() -> TimeInterval {
-        preferenceStore.routeRevision
-    }
-
-    static func localPrimaryRouteSourceDeviceID() -> String {
-        normalizedSourceDeviceID(
-            localDefaults.string(forKey: primaryRouteSourceDeviceIDKey)
-        )
-    }
-
-    static func hasStoredPrimaryRoute() -> Bool {
-        localDefaults.string(forKey: primaryRouteKey) != nil
     }
 
     static func localDeviceID() -> String {
@@ -171,77 +132,13 @@ public enum SharedStore {
         return generated
     }
 
-    static func writeLocalOverrideValue(_ value: String) {
-        localDefaults.set(value, forKey: dayTypeOverrideKey)
-    }
-
-    static func writeLocalOverrideValue(
-        _ value: String,
-        updatedAt: TimeInterval,
-        sourceDeviceID: String,
-        expiresAt: TimeInterval
-    ) {
-        localDefaults.set(value, forKey: dayTypeOverrideKey)
-        localDefaults.set(updatedAt, forKey: dayTypeOverrideUpdatedAtKey)
-        localDefaults.set(sourceDeviceID, forKey: dayTypeOverrideSourceDeviceIDKey)
-        localDefaults.set(expiresAt, forKey: dayTypeOverrideExpiresAtKey)
-    }
-
-    static func writeLocalPrimaryRoute(_ route: Location, updatedAt: TimeInterval, sourceDeviceID: String) {
-        localDefaults.set(route.rawValue, forKey: primaryRouteKey)
-        localDefaults.set(updatedAt, forKey: primaryRouteUpdatedAtKey)
-        localDefaults.set(sourceDeviceID, forKey: primaryRouteSourceDeviceIDKey)
-    }
-
-    @discardableResult
-    static func applyOverrideValue(
-        _ value: String,
-        updatedAt: TimeInterval,
-        sourceDeviceID: String,
-        expiresAt: TimeInterval
-    ) -> Bool {
-        preferenceStore.applyOverride(value, revision: updatedAt, source: sourceDeviceID, expiresAt: expiresAt)
-    }
-
-    @discardableResult
-    static func applyIncomingOverrideValue(
-        _ value: String,
-        updatedAt: TimeInterval,
-        sourceDeviceID: String,
-        expiresAt: TimeInterval
-    ) -> Bool {
-        preferenceStore.applyIncomingOverride(value, revision: updatedAt, source: sourceDeviceID, expiresAt: expiresAt)
-    }
-
-    @discardableResult
-    static func applyPrimaryRoute(
-        _ route: Location,
-        updatedAt: TimeInterval,
-        sourceDeviceID: String
-    ) -> Bool {
-        preferenceStore.applyRoute(route, revision: updatedAt, source: sourceDeviceID)
-    }
-
-    @discardableResult
-    static func applyIncomingPrimaryRouteValue(
-        _ value: String,
-        updatedAt: TimeInterval,
-        sourceDeviceID: String
-    ) -> Bool {
-        preferenceStore.applyIncomingRoute(value, revision: updatedAt, source: sourceDeviceID)
-    }
-
-    static func nextStartOfDay(after date: Date, calendar: Calendar = .current) -> Date {
+    public static func nextStartOfDay(after date: Date, calendar: Calendar = Schedule.campusCalendar) -> Date {
         let startOfDay = calendar.startOfDay(for: date)
         return calendar.date(byAdding: .day, value: 1, to: startOfDay) ?? startOfDay.addingTimeInterval(24 * 60 * 60)
     }
 
-    static func isOverrideExpired(for date: Date) -> Bool {
-        preferenceStore.isOverrideExpired(for: date)
-    }
-
     static func nextLogicalRevision(after current: TimeInterval) -> TimeInterval {
-        guard current.isFinite, current >= 0, current <= PreferenceStore.maxSafeLogicalRevision else {
+        guard PreferenceStore.isValidLogicalRevision(current) else {
             return 1
         }
         return max(current + 1, 1)
@@ -250,7 +147,7 @@ public enum SharedStore {
     static func normalizedSourceDeviceID(_ sourceDeviceID: String?) -> String {
         guard let sourceDeviceID else { return "unknown-device" }
         let strippedScalars = sourceDeviceID.unicodeScalars.filter {
-            !CharacterSet.controlCharacters.contains($0) && !CharacterSet.newlines.contains($0)
+            !disallowedDeviceIDScalars.contains($0)
         }
         let cleaned = String(String.UnicodeScalarView(strippedScalars))
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -285,7 +182,7 @@ public extension Notification.Name {
 public extension DayType {
     /// Auto-detect day type from calendar weekday. Holiday detection is
     /// intentionally absent — the manual override exists to compensate.
-    static func automatic(for date: Date, calendar: Calendar = .current) -> DayType {
+    static func automatic(for date: Date, calendar: Calendar = Schedule.campusCalendar) -> DayType {
         let weekday = calendar.component(.weekday, from: date)
         switch weekday {
         case 7:  return .saturday
@@ -296,15 +193,11 @@ public extension DayType {
 
     /// Resolve the effective day type after applying any manual override.
     /// No side effects — safe inside a TimelineProvider.
-    static func effective(for date: Date = Date()) -> (dayType: DayType, isManualOverride: Bool) {
-        let auto = DayType.automatic(for: date)
-        guard let override = SharedStore.readOverride(for: date) else {
-            return (auto, false)
-        }
-        if override == auto {
-            return (auto, false)
-        }
-        return (override, true)
+    static func effective(
+        for date: Date = Date(),
+        calendar: Calendar = Schedule.campusCalendar
+    ) -> (dayType: DayType, isManualOverride: Bool) {
+        SharedStore.preferenceStore.overrideSnapshot().effectiveDayType(for: date, calendar: calendar)
     }
 
     /// Cycle for the override chip's tap action. Skips the auto-matching value

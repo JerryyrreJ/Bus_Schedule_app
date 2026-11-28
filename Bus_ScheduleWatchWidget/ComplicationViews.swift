@@ -22,29 +22,29 @@ struct WatchCircularView: View {
             return .beforeFirstDeparture(departureTime: "22:08", departureDate: entry.date.addingTimeInterval(TimeInterval(seconds)))
         }
         #endif
-        return Schedule.circularComplicationState(for: entry.primaryRoute, dayType: entry.dayType, at: entry.date)
+        return entry.circularComplicationState(for: entry.primaryRoute)
     }
 
     var body: some View {
         switch state {
         case let .scheduled(_, departureDate, gaugeStartDate):
-            if let gaugeStartDate {
+            if let gaugeStartDate, gaugeStartDate < departureDate {
                 ProgressView(timerInterval: gaugeStartDate...departureDate, countsDown: false) {
-                    EmptyView()
+                    Image(systemName: WidgetTheme.busSymbol)
                 } currentValueLabel: {
                     circularCountdownLabel(departureDate: departureDate)
                 }
                 .progressViewStyle(.circular)
                 .tint(.primary)
             } else {
-                staticRing {
+                staticRing(symbol: WidgetTheme.busSymbol) {
                     circularCountdownLabel(departureDate: departureDate)
                 }
             }
 
         case .returnImmediately:
             Gauge(value: 1) {
-                EmptyView()
+                Image(systemName: "arrow.triangle.2.circlepath")
             } currentValueLabel: {
                 circularStatusLabel(primary: BusScheduleStrings.loop)
             }
@@ -52,28 +52,20 @@ struct WatchCircularView: View {
             .tint(.primary)
 
         case let .beforeFirstDeparture(_, departureDate):
-            staticRing {
+            staticRing(symbol: WidgetTheme.busSymbol) {
                 circularCountdownLabel(departureDate: departureDate)
             }
 
         case .noMoreBuses:
-            let nextDay = Schedule.nextServiceDay(
-                after: entry.date,
-                currentDayType: entry.dayType,
-                isManualOverride: entry.isManualOverride
-            )
-            let serviceStart = Schedule.firstServiceStart(
-                for: entry.primaryRoute,
-                dayType: nextDay.dayType
-            )
-            staticRing {
+            let serviceStart = entry.tomorrowFirstServiceStart(for: entry.primaryRoute)
+            staticRing(symbol: "moon.fill") {
                 circularStatusLabel(primary: serviceStart?.compactDisplayText ?? BusScheduleStrings.done)
             }
         }
     }
 
     private func circularCountdownLabel(departureDate: Date) -> some View {
-        let remaining = max(0, Int(departureDate.timeIntervalSince(entry.date)))
+        let remaining = Schedule.secondsRemaining(until: departureDate, from: entry.date)
         let minutes = CountdownFormatter.widgetMinutes(forSeconds: remaining)
         return VStack(spacing: -1.5) {
             if minutes >= 60 && minutes % 60 != 0 {
@@ -103,9 +95,12 @@ struct WatchCircularView: View {
             .padding(.horizontal, 2)
     }
 
-    private func staticRing<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+    private func staticRing<Content: View>(
+        symbol: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
         Gauge(value: 0.01) {
-            EmptyView()
+            Image(systemName: symbol)
         } currentValueLabel: {
             content()
         }
@@ -187,10 +182,7 @@ struct WatchRectangularView: View {
             EmptyView()
 
         case .returnImmediately:
-            if let deadline = Schedule.returnImmediatelyDeadline(
-                dayType: entry.dayType,
-                currentSecondsFromMidnight: entry.currentSecondsFromMidnight
-            ) {
+            if let deadline = entry.returnImmediatelyDeadline {
                 (Text(BusScheduleStrings.untilLowerPrefix + " ")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
@@ -202,15 +194,7 @@ struct WatchRectangularView: View {
             }
 
         case .noMoreBuses:
-            let nextDay = Schedule.nextServiceDay(
-                after: entry.date,
-                currentDayType: entry.dayType,
-                isManualOverride: entry.isManualOverride
-            )
-            if let serviceStart = Schedule.firstServiceStart(
-                for: entry.primaryRoute,
-                dayType: nextDay.dayType
-            ) {
+            if let serviceStart = entry.tomorrowFirstServiceStart(for: entry.primaryRoute) {
                 (Text(BusScheduleStrings.tmrwPrefix + " ")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
@@ -265,15 +249,8 @@ struct WatchCornerView: View {
                 }
 
         case .noMoreBuses:
-            let nextDay = Schedule.nextServiceDay(
-                after: entry.date,
-                currentDayType: entry.dayType,
-                isManualOverride: entry.isManualOverride
-            )
-            let startText = Schedule.firstServiceStart(
-                for: entry.primaryRoute,
-                dayType: nextDay.dayType
-            )?.compactDisplayText ?? BusScheduleStrings.done
+            let startText = entry.tomorrowFirstServiceStart(for: entry.primaryRoute)?
+                .compactDisplayText ?? BusScheduleStrings.done
             Image(systemName: "moon.fill")
                 .font(.system(size: 14, weight: .semibold))
                 .widgetLabel {

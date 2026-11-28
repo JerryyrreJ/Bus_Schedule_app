@@ -12,7 +12,6 @@ import BusScheduleCore
 struct OppositeRouteLiveCard: View {
     @Binding var location: Location
     let dayType: DayType
-    var isManualOverride: Bool = false
     var isCompact: Bool = false
     let referenceDate: Date
 
@@ -200,14 +199,9 @@ struct OppositeRouteLiveCard: View {
             }
 
         case .noMoreBuses:
-            let nextDay = Schedule.nextServiceDay(
-                after: referenceDate,
-                currentDayType: dayType,
-                isManualOverride: isManualOverride
-            )
-            let tomorrowStart = Schedule.firstServiceStart(
+            let tomorrowStart = Schedule.tomorrowFirstServiceStart(
                 for: oppositeLocation,
-                dayType: nextDay.dayType
+                after: referenceDate
             )
             let lastToday = Schedule.lastDeparture(for: oppositeLocation, dayType: dayType)
 

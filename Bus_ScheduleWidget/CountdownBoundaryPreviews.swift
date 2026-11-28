@@ -3,7 +3,7 @@ import WidgetKit
 import BusScheduleCore
 
 #if DEBUG && os(iOS)
-#Preview("Small · Countdown boundaries", as: .systemSmall) {
+#Preview("Small Board · Countdown boundaries", as: .systemSmall) {
     ShuttleHomeWidget()
 } timeline: {
     StyledShuttleEntry(base: WidgetLayoutPreview.entry(.now), style: .card)
@@ -17,6 +17,22 @@ import BusScheduleCore
     StyledShuttleEntry(base: WidgetLayoutPreview.entry(.nineHours), style: .card)
     StyledShuttleEntry(base: WidgetLayoutPreview.entry(.tenHours), style: .card)
     StyledShuttleEntry(base: WidgetLayoutPreview.entry(.longest), style: .card)
+}
+
+#Preview("Small Minimal · Countdown boundaries", as: .systemSmall) {
+    ShuttleHomeWidget()
+} timeline: {
+    StyledShuttleEntry(base: WidgetLayoutPreview.entry(.now), style: .minimal)
+    StyledShuttleEntry(base: WidgetLayoutPreview.entry(.seconds), style: .minimal)
+    StyledShuttleEntry(base: WidgetLayoutPreview.entry(.oneMinute), style: .minimal)
+    StyledShuttleEntry(base: WidgetLayoutPreview.entry(.nineMinutes), style: .minimal)
+    StyledShuttleEntry(base: WidgetLayoutPreview.entry(.tenMinutes), style: .minimal)
+    StyledShuttleEntry(base: WidgetLayoutPreview.entry(.fiftyNineMinutes), style: .minimal)
+    StyledShuttleEntry(base: WidgetLayoutPreview.entry(.oneHour), style: .minimal)
+    StyledShuttleEntry(base: WidgetLayoutPreview.entry(.hourAndFortyFive), style: .minimal)
+    StyledShuttleEntry(base: WidgetLayoutPreview.entry(.nineHours), style: .minimal)
+    StyledShuttleEntry(base: WidgetLayoutPreview.entry(.tenHours), style: .minimal)
+    StyledShuttleEntry(base: WidgetLayoutPreview.entry(.longest), style: .minimal)
 }
 
 #Preview("Medium Board · Countdown boundaries", as: .systemMedium) {

@@ -27,6 +27,12 @@ public enum WidgetTheme {
         location == .phIINewCampus ? BusScheduleStrings.minimalPhaseIIToPhaseI : BusScheduleStrings.minimalPhaseIToPhaseII
     }
 
+    /// Space-free numeric route label (`2→1` / `1→2`) for tight inline slots
+    /// where every glyph counts (especially watchOS top inline complications).
+    public static func tightRouteLabel(for location: Location) -> String {
+        location == .phIINewCampus ? "2→1" : "1→2"
+    }
+
     /// Direction-coded accent. Matches NextBusView.accentColor.
     public static func accentColor(for location: Location) -> Color {
         location == .phIINewCampus ? .green : .blue

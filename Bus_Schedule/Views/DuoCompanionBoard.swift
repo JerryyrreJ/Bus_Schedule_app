@@ -8,15 +8,15 @@ import BusScheduleCore
 struct DuoCompanionBoard: View {
     @Binding var location: Location
     let dayType: DayType
-    var isManualOverride: Bool = false
     var expandsVertically: Bool = true
+    var isPreviewOnly: Bool = false
     var referenceDateOverride: Date? = nil
 
     var body: some View {
         if let referenceDateOverride {
             content(for: referenceDateOverride)
         } else {
-            TimelineView(.periodic(from: .now, by: 1)) { context in
+            TimelineView(.periodic(from: Schedule.alignedTimelineEpoch, by: 1)) { context in
                 content(for: context.date)
             }
         }
@@ -27,7 +27,6 @@ struct DuoCompanionBoard: View {
             OppositeRouteLiveCard(
                 location: $location,
                 dayType: dayType,
-                isManualOverride: isManualOverride,
                 referenceDate: referenceDate
             )
 
@@ -35,6 +34,7 @@ struct DuoCompanionBoard: View {
                 location: $location,
                 dayType: dayType,
                 expandsVertically: expandsVertically,
+                isPreviewOnly: isPreviewOnly,
                 referenceDate: referenceDate
             )
         }
@@ -72,16 +72,25 @@ struct HingeSpineDivider: View {
 struct CompactLandscapeCompanionColumn: View {
     @Binding var location: Location
     let dayType: DayType
+    let activeDayType: DayType
+    let automaticDayType: DayType
     var isManualOverride: Bool = false
     @ObservedObject var reminderScheduler: LocalBusReminderScheduler
     @Binding var dayTypeBinding: DayType
+    var onApplyToToday: (DayType) -> Void
+    var onBackToToday: () -> Void
+    var onResetToAuto: () -> Void
     var referenceDateOverride: Date? = nil
+
+    private var isPreviewingOtherDay: Bool {
+        dayType != activeDayType
+    }
 
     var body: some View {
         if let referenceDateOverride {
             content(for: referenceDateOverride)
         } else {
-            TimelineView(.periodic(from: .now, by: 1)) { context in
+            TimelineView(.periodic(from: Schedule.alignedTimelineEpoch, by: 1)) { context in
                 content(for: context.date)
             }
         }
@@ -112,7 +121,6 @@ struct CompactLandscapeCompanionColumn: View {
             OppositeRouteLiveCard(
                 location: $location,
                 dayType: dayType,
-                isManualOverride: isManualOverride,
                 isCompact: true,
                 referenceDate: referenceDate
             )
@@ -124,18 +132,25 @@ struct CompactLandscapeCompanionColumn: View {
             Spacer(minLength: 4)
 
             VStack(spacing: 8) {
-                BusReminderButton(
-                    location: location,
-                    dayType: dayType,
-                    scheduler: reminderScheduler,
-                    isCompact: true,
-                    referenceDateOverride: referenceDateOverride
-                )
+                if !isPreviewingOtherDay {
+                    BusReminderButton(
+                        location: location,
+                        dayType: activeDayType,
+                        scheduler: reminderScheduler,
+                        isCompact: true,
+                        referenceDateOverride: referenceDate
+                    )
+                }
 
                 DayTypeToggleView(
                     dayType: $dayTypeBinding,
+                    activeDayType: activeDayType,
+                    automaticDayType: automaticDayType,
                     isManualOverride: isManualOverride,
-                    isCompact: true
+                    isCompact: true,
+                    onApplyToToday: onApplyToToday,
+                    onBackToToday: onBackToToday,
+                    onResetToAuto: onResetToAuto
                 )
             }
         }

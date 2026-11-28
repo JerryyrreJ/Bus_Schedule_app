@@ -22,11 +22,7 @@ struct WatchComplicationProvider: TimelineProvider {
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<ShuttleEntry>) -> Void) {
-        completion(ShuttleProvider.makeComplicationTimeline(
-            from: Date(),
-            primaryRoute: SharedStore.readPrimaryRoute(),
-            resolveDayType: { DayType.effective(for: $0) }
-        ))
+        completion(ShuttleProvider.makeComplicationTimeline(from: Date()))
     }
 }
 

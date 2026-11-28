@@ -38,15 +38,6 @@ public enum ServiceStart: Sendable, Equatable {
     case scheduled(time: String)
     case returnImmediately(startTime: String)
 
-    public var startTime: String {
-        switch self {
-        case let .scheduled(time):
-            return time
-        case let .returnImmediately(startTime):
-            return startTime
-        }
-    }
-
     public var displayText: String {
         switch self {
         case let .scheduled(time):
@@ -89,40 +80,12 @@ public struct TimetableRow: Identifiable, Sendable, Equatable {
 
 public extension Schedule {
 
-    static func firstDeparture(for location: Location, dayType: DayType) -> String? {
-        for busTime in getCurrentSchedule(dayType) {
-            let t = location == .phIINewCampus ? busTime.phII : busTime.phI
-            if !t.isEmpty && t != BusScheduleStrings.returnImmediatelyToken { return t }
-        }
-        return nil
-    }
-
     static func firstServiceStart(for location: Location, dayType: DayType) -> ServiceStart? {
-        for busTime in getCurrentSchedule(dayType) {
-            let timeString = location == .phIINewCampus ? busTime.phII : busTime.phI
-
-            if location == .phIParkingLot,
-               timeString == BusScheduleStrings.returnImmediatelyToken,
-               secondsFromTimeString(busTime.phII) != nil {
-                return .returnImmediately(startTime: busTime.phII)
-            }
-
-            if !timeString.isEmpty,
-               timeString != BusScheduleStrings.returnImmediatelyToken,
-               secondsFromTimeString(timeString) != nil {
-                return .scheduled(time: timeString)
-            }
-        }
-
-        return nil
+        compiled(dayType).firstServiceStart(for: location)
     }
 
     static func lastDeparture(for location: Location, dayType: DayType) -> String? {
-        for busTime in getCurrentSchedule(dayType).reversed() {
-            let t = location == .phIINewCampus ? busTime.phII : busTime.phI
-            if !t.isEmpty && t != BusScheduleStrings.returnImmediatelyToken { return t }
-        }
-        return nil
+        compiled(dayType).departures(for: location).last?.time
     }
 
     static func returnImmediatelyDeadline(
@@ -130,32 +93,48 @@ public extension Schedule {
         currentSecondsFromMidnight: Int
     ) -> String? {
         activeReturnImmediatelyWindow(
-            in: getCurrentSchedule(dayType),
+            for: dayType,
             currentSecondsFromMidnight: currentSecondsFromMidnight
         )?.endTime
     }
 
-    static func nextDayType(after referenceDate: Date) -> (dayType: DayType, date: Date) {
-        nextServiceDay(after: referenceDate, currentDayType: .weekday, isManualOverride: false)
-    }
-
     static func nextServiceDay(
         after referenceDate: Date,
-        currentDayType _: DayType,
-        isManualOverride _: Bool,
-        calendar: Calendar = .current
+        calendar: Calendar = campusCalendar
     ) -> (dayType: DayType, date: Date) {
         // Overrides expire at midnight, so tomorrow always uses its automatic type.
-        let tomorrow = calendar.date(byAdding: .day, value: 1, to: referenceDate) ?? referenceDate
+        let tomorrow = SharedStore.nextStartOfDay(after: referenceDate, calendar: calendar)
         return (DayType.automatic(for: tomorrow, calendar: calendar), tomorrow)
     }
 
-    static func secondsFromMidnight(for date: Date, calendar: Calendar = .current) -> Int {
-        let cal = calendar
-        let h = cal.component(.hour, from: date)
-        let m = cal.component(.minute, from: date)
-        let s = cal.component(.second, from: date)
-        return h * 3600 + m * 60 + s
+    static func tomorrowFirstServiceStart(
+        for location: Location,
+        after referenceDate: Date,
+        calendar: Calendar = campusCalendar
+    ) -> ServiceStart? {
+        firstServiceStart(
+            for: location,
+            dayType: nextServiceDay(after: referenceDate, calendar: calendar).dayType
+        )
+    }
+
+    static func date(
+        atSecondsFromMidnight seconds: Int,
+        on referenceDate: Date,
+        calendar: Calendar = campusCalendar
+    ) -> Date? {
+        guard (0..<86_400).contains(seconds) else { return nil }
+        return calendar.date(
+            bySettingHour: seconds / 3600,
+            minute: (seconds % 3600) / 60,
+            second: seconds % 60,
+            of: referenceDate
+        )
+    }
+
+    static func secondsFromMidnight(for date: Date, calendar: Calendar = campusCalendar) -> Int {
+        let components = calendar.dateComponents([.hour, .minute, .second], from: date)
+        return (components.hour ?? 0) * 3600 + (components.minute ?? 0) * 60 + (components.second ?? 0)
     }
 
     static func secondsRemaining(
@@ -165,67 +144,61 @@ public extension Schedule {
         max(0, departureSecondsFromMidnight - currentSecondsFromMidnight)
     }
 
+    /// Sub-second-safe remaining seconds until `departureDate`, rounded up to the
+    /// next whole second so countdown labels never show `"Now"` before departure.
+    static func secondsRemaining(until departureDate: Date, from referenceDate: Date) -> Int {
+        let delta = departureDate.timeIntervalSince(referenceDate)
+        guard delta.isFinite, delta > 0 else { return 0 }
+        return Int(min(ceil(delta), Double(Int.max)))
+    }
+
     static func nextScheduledDeparture(
         for location: Location,
         dayType: DayType,
         currentSecondsFromMidnight: Int
     ) -> (time: String, departureSecondsFromMidnight: Int)? {
-        let schedule = getCurrentSchedule(dayType)
-
-        for busTime in schedule {
-            let timeString = location == .phIINewCampus ? busTime.phII : busTime.phI
-
-            guard let departureSeconds = secondsFromTimeString(timeString),
-                  departureSeconds > currentSecondsFromMidnight else {
-                continue
-            }
-
-            return (timeString, departureSeconds)
-        }
-
-        return nil
+        let departures = compiled(dayType).departures(for: location)
+        let index = firstDepartureIndex(in: departures, after: currentSecondsFromMidnight)
+        guard index < departures.count else { return nil }
+        let next = departures[index]
+        return (next.time, next.seconds)
     }
 
     static func circularComplicationState(
         for location: Location,
         dayType: DayType,
         at date: Date,
-        calendar: Calendar = .current
+        calendar: Calendar = campusCalendar
     ) -> CircularComplicationState {
         let currentSecondsFromMidnight = secondsFromMidnight(for: date, calendar: calendar)
 
-        if location == .phIParkingLot {
-            let state = nextDepartureState(
-                for: location,
-                dayType: dayType,
-                currentSecondsFromMidnight: currentSecondsFromMidnight
-            )
-            if case .returnImmediately = state {
-                return .returnImmediately
-            }
+        if location == .phIParkingLot,
+           activeReturnImmediatelyWindow(for: dayType, currentSecondsFromMidnight: currentSecondsFromMidnight) != nil {
+            return .returnImmediately
         }
 
-        guard let next = nextScheduledDeparture(
-            for: location,
-            dayType: dayType,
-            currentSecondsFromMidnight: currentSecondsFromMidnight
+        let departures = compiled(dayType).departures(for: location)
+        let nextIndex = firstDepartureIndex(in: departures, after: currentSecondsFromMidnight)
+        guard nextIndex < departures.count else {
+            return .noMoreBuses
+        }
+
+        let next = departures[nextIndex]
+        guard let departureDate = self.date(
+            atSecondsFromMidnight: next.seconds,
+            on: date,
+            calendar: calendar
         ) else {
             return .noMoreBuses
         }
 
-        let startOfDay = calendar.startOfDay(for: date)
-        let departureDate = calendar.date(bySettingHour: next.departureSecondsFromMidnight / 3600,
-                                          minute: next.departureSecondsFromMidnight % 3600 / 60,
-                                          second: 0, of: date) ?? date
-
-        if let previousSeconds = previousDepartureSeconds(
-            for: location,
-            dayType: dayType,
-            currentSecondsFromMidnight: currentSecondsFromMidnight
-        ) {
-            let gaugeStartDate = calendar.date(bySettingHour: previousSeconds / 3600,
-                                               minute: previousSeconds % 3600 / 60,
-                                               second: 0, of: date) ?? startOfDay
+        if nextIndex > 0,
+           let gaugeStartDate = self.date(
+               atSecondsFromMidnight: departures[nextIndex - 1].seconds,
+               on: date,
+               calendar: calendar
+           ),
+           gaugeStartDate < departureDate {
             return .scheduled(
                 departureTime: next.time,
                 departureDate: departureDate,
@@ -242,92 +215,111 @@ public extension Schedule {
     static func nextInterestingRefreshDate(
         for location: Location,
         dayType: DayType,
-        isManualOverride _: Bool = false,
         after date: Date,
-        calendar: Calendar = .current
+        calendar: Calendar = campusCalendar
     ) -> Date? {
         let currentSeconds = secondsFromMidnight(for: date, calendar: calendar)
-        // Midnight changes the effective day type, override validity and "tomorrow".
-        var candidates = [SharedStore.nextStartOfDay(after: date, calendar: calendar)]
+        var earliest: Date?
 
-        switch circularComplicationState(for: location, dayType: dayType, at: date, calendar: calendar) {
-        case let .scheduled(_, departureDate, _), let .beforeFirstDeparture(_, departureDate):
-            if let nextBoundary = nextCircularCountdownRefreshDate(
-                departureDate: departureDate, referenceDate: date
-            ) {
-                candidates.append(nextBoundary)
+        func consider(_ candidate: Date?) {
+            guard let candidate, candidate > date else { return }
+            if let current = earliest {
+                if candidate < current {
+                    earliest = candidate
+                }
+            } else {
+                earliest = candidate
             }
-        case .returnImmediately:
-            if let deadline = returnImmediatelyDeadline(
-                dayType: dayType, currentSecondsFromMidnight: currentSeconds
-            ), let end = secondsFromTimeString(deadline),
-               let endDate = calendar.date(bySettingHour: end / 3600,
-                                           minute: end % 3600 / 60,
-                                           second: 0, of: date) {
-                candidates.append(endDate)
-            }
-        case .noMoreBuses:
-            break // Re-resolve at midnight before planning the next day's service.
+        }
+
+        // Midnight changes the effective day type, override validity and "tomorrow".
+        consider(SharedStore.nextStartOfDay(after: date, calendar: calendar))
+
+        if location == .phIParkingLot,
+           let activeWindow = activeReturnImmediatelyWindow(
+               for: dayType,
+               currentSecondsFromMidnight: currentSeconds
+           ) {
+            consider(self.date(
+                atSecondsFromMidnight: activeWindow.endSeconds,
+                on: date,
+                calendar: calendar
+            ))
+        } else if let next = nextScheduledDeparture(
+            for: location,
+            dayType: dayType,
+            currentSecondsFromMidnight: currentSeconds
+        ), let departureDate = self.date(
+            atSecondsFromMidnight: next.departureSecondsFromMidnight,
+            on: date,
+            calendar: calendar
+        ) {
+            consider(nextCircularCountdownRefreshDate(
+                departureDate: departureDate,
+                referenceDate: date
+            ))
         }
 
         // A pickup loop may start before the next fixed-time departure.
         if location == .phIParkingLot {
-            let schedule = getCurrentSchedule(dayType)
-            for index in schedule.indices {
-                guard schedule[index].phI == BusScheduleStrings.returnImmediatelyToken,
-                      index == schedule.startIndex || schedule[index - 1].phI != BusScheduleStrings.returnImmediatelyToken,
-                      let start = secondsFromTimeString(schedule[index].phII),
-                      start > currentSeconds,
-                      let startDate = calendar.date(bySettingHour: start / 3600,
-                                                    minute: start % 3600 / 60,
-                                                    second: 0, of: date) else { continue }
-                candidates.append(startDate)
+            for window in compiled(dayType).returnImmediatelyWindows
+            where window.startSeconds > currentSeconds {
+                consider(self.date(
+                    atSecondsFromMidnight: window.startSeconds,
+                    on: date,
+                    calendar: calendar
+                ))
             }
         }
 
-        return candidates.filter { $0 > date }.min()
+        return earliest
     }
 
     static func waitProgressFraction(
         for location: Location,
         dayType: DayType,
-        currentSecondsFromMidnight: Int
+        currentSecondsFromMidnight: Int,
+        beforeFirstFallbackWindowSeconds: Int? = nil
     ) -> Double {
-        guard case let .scheduled(_, departureSecondsFromMidnight) = nextDepartureState(
-            for: location,
-            dayType: dayType,
-            currentSecondsFromMidnight: currentSecondsFromMidnight
-        ) else {
+        if location == .phIParkingLot,
+           activeReturnImmediatelyWindow(for: dayType, currentSecondsFromMidnight: currentSecondsFromMidnight) != nil {
             return 0
         }
 
-        guard let previousSeconds = previousDepartureSeconds(
-            for: location,
-            dayType: dayType,
-            currentSecondsFromMidnight: currentSecondsFromMidnight
-        ) else {
+        let departures = compiled(dayType).departures(for: location)
+        let nextIndex = firstDepartureIndex(in: departures, after: currentSecondsFromMidnight)
+        guard nextIndex < departures.count else {
             return 0
         }
 
-        let total = Double(max(1, departureSecondsFromMidnight - previousSeconds))
-        let elapsed = Double(max(0, currentSecondsFromMidnight - previousSeconds))
-        return min(1.0, elapsed / total)
+        let departureSecondsFromMidnight = departures[nextIndex].seconds
+        if nextIndex > 0 {
+            let previousSeconds = departures[nextIndex - 1].seconds
+            if departureSecondsFromMidnight > previousSeconds {
+                let total = Double(departureSecondsFromMidnight - previousSeconds)
+                let elapsed = Double(max(0, currentSecondsFromMidnight - previousSeconds))
+                return min(1.0, elapsed / total)
+            }
+        }
+
+        if let fallback = beforeFirstFallbackWindowSeconds, fallback > 0 {
+            let remaining = Double(max(0, departureSecondsFromMidnight - currentSecondsFromMidnight))
+            return min(1.0, max(0.0, 1.0 - remaining / Double(fallback)))
+        }
+
+        return 0
     }
 
     private static func nextCircularCountdownRefreshDate(
         departureDate: Date,
         referenceDate: Date
     ) -> Date? {
-        let remaining = departureDate.timeIntervalSince(referenceDate)
-        guard remaining > 0 else { return nil }
-
-        if remaining > 60 {
-            let nextBoundary = departureDate
-                .addingTimeInterval(-TimeInterval((Int(ceil(remaining / 60.0)) - 1) * 60))
-            return nextBoundary > referenceDate ? nextBoundary : nil
-        }
-
-        let nextBoundary = departureDate
+        let remainingSeconds = secondsRemaining(until: departureDate, from: referenceDate)
+        guard remainingSeconds > 0 else { return nil }
+        let wholeMinutes = CountdownFormatter.widgetMinutes(forSeconds: remainingSeconds)
+        let nextBoundary = wholeMinutes > 1
+            ? departureDate.addingTimeInterval(-TimeInterval((wholeMinutes - 1) * 60))
+            : departureDate
         return nextBoundary > referenceDate ? nextBoundary : nil
     }
 
@@ -343,17 +335,9 @@ public extension Schedule {
         dayType: DayType,
         currentSecondsFromMidnight: Int
     ) -> Int? {
-        var lastSeen: Int? = nil
-        for busTime in getCurrentSchedule(dayType) {
-            let timeString = location == .phIINewCampus ? busTime.phII : busTime.phI
-            guard timeString != BusScheduleStrings.returnImmediatelyToken,
-                  let s = secondsFromTimeString(timeString),
-                  s <= currentSecondsFromMidnight else {
-                continue
-            }
-            lastSeen = s
-        }
-        return lastSeen
+        let departures = compiled(dayType).departures(for: location)
+        let nextIndex = firstDepartureIndex(in: departures, after: currentSecondsFromMidnight)
+        return nextIndex > 0 ? departures[nextIndex - 1].seconds : nil
     }
 
     /// Builds paired Phase II ↔ Phase I timetable rows for the companion schedule board,
@@ -363,99 +347,57 @@ public extension Schedule {
         dayType: DayType,
         currentSecondsFromMidnight: Int
     ) -> [TimetableRow] {
-        let schedule = getCurrentSchedule(dayType)
-
-        struct RawRow {
-            let id: Int
-            let phIITime: String?
-            let phITime: String?
-            let isPhIReturnImmediately: Bool
-            let isPhIIPast: Bool
-            let isPhIPast: Bool
-            let isLoopActiveNow: Bool
-        }
-
-        var rawRows: [RawRow] = []
-        rawRows.reserveCapacity(schedule.count)
-
-        for index in schedule.indices {
-            let busTime = schedule[index]
-            let isLoop = busTime.phI == BusScheduleStrings.returnImmediatelyToken
-
-            let phIISeconds = secondsFromTimeString(busTime.phII)
-            let phIITime = phIISeconds != nil ? busTime.phII : nil
-            let isPhIIPast = phIISeconds.map { $0 <= currentSecondsFromMidnight } ?? true
-
-            let phISeconds = isLoop ? nil : secondsFromTimeString(busTime.phI)
-            let phITime = phISeconds != nil ? busTime.phI : nil
-
-            let loopEndSeconds: Int? = {
-                guard isLoop, index + 1 < schedule.count else { return nil }
-                return secondsFromTimeString(schedule[index + 1].phII)
-            }()
-
-            let isLoopActiveNow: Bool = {
-                guard isLoop,
-                      let start = phIISeconds,
-                      let end = loopEndSeconds else { return false }
-                return currentSecondsFromMidnight >= start && currentSecondsFromMidnight < end
-            }()
-
-            let isPhIPast: Bool = {
-                if isLoop {
-                    guard let end = loopEndSeconds else { return true }
-                    return currentSecondsFromMidnight >= end
-                }
-                guard let phISeconds else { return true }
-                return phISeconds <= currentSecondsFromMidnight
-            }()
-
-            rawRows.append(RawRow(
-                id: busTime.id,
-                phIITime: phIITime,
-                phITime: phITime,
-                isPhIReturnImmediately: isLoop,
-                isPhIIPast: isPhIIPast,
-                isPhIPast: isPhIPast,
-                isLoopActiveNow: isLoopActiveNow
-            ))
-        }
+        let compiledRows = compiled(dayType).timetableRows
 
         let activeLoopRowID: Int? = primaryLocation == .phIParkingLot
-            ? rawRows.first(where: \.isLoopActiveNow)?.id
+            ? compiledRows.first { $0.isLoopActive(at: currentSecondsFromMidnight) }?.id
             : nil
 
         let nextPrimaryRowID: Int? = {
             guard activeLoopRowID == nil else { return nil }
             switch primaryLocation {
             case .phIINewCampus:
-                return rawRows.first(where: { $0.phIITime != nil && !$0.isPhIIPast })?.id
+                return compiledRows.first { $0.phIITime != nil && !$0.isPhIIPast(at: currentSecondsFromMidnight) }?.id
             case .phIParkingLot:
-                return rawRows.first(where: { $0.phITime != nil && !$0.isPhIPast })?.id
+                return compiledRows.first { $0.phITime != nil && !$0.isPhIPast(at: currentSecondsFromMidnight) }?.id
             }
         }()
 
-        return rawRows.map { raw in
+        return compiledRows.map { row in
+            let isPhIIPast = row.isPhIIPast(at: currentSecondsFromMidnight)
+            let isPhIPast = row.isPhIPast(at: currentSecondsFromMidnight)
+
             let status: TimetableRowStatus
-            if raw.id == activeLoopRowID {
+            if row.id == activeLoopRowID {
                 status = .activeLoop
-            } else if raw.id == nextPrimaryRowID {
+            } else if row.id == nextPrimaryRowID {
                 status = .nextPrimary
-            } else if raw.isPhIIPast && raw.isPhIPast {
+            } else if isPhIIPast && isPhIPast {
                 status = .past
             } else {
                 status = .upcoming
             }
 
             return TimetableRow(
-                id: raw.id,
-                phIITime: raw.phIITime,
-                phITime: raw.phITime,
-                isPhIReturnImmediately: raw.isPhIReturnImmediately,
-                isPhIIPast: raw.isPhIIPast,
-                isPhIPast: raw.isPhIPast,
+                id: row.id,
+                phIITime: row.phIITime,
+                phITime: row.phITime,
+                isPhIReturnImmediately: row.isPhIReturnImmediately,
+                isPhIIPast: isPhIIPast,
+                isPhIPast: isPhIPast,
                 status: status
             )
+        }
+    }
+
+    static func remainingRunCount(in rows: [TimetableRow], for location: Location) -> Int {
+        rows.reduce(into: 0) { count, row in
+            switch location {
+            case .phIINewCampus:
+                if row.phIITime != nil && !row.isPhIIPast { count += 1 }
+            case .phIParkingLot:
+                if (row.phITime != nil || row.isPhIReturnImmediately) && !row.isPhIPast { count += 1 }
+            }
         }
     }
 
@@ -464,17 +406,16 @@ public extension Schedule {
         dayType: DayType,
         currentSecondsFromMidnight: Int
     ) -> Int {
-        let rows = timetableRows(
-            for: location,
-            dayType: dayType,
-            currentSecondsFromMidnight: currentSecondsFromMidnight
-        )
-        return rows.reduce(into: 0) { count, row in
+        compiled(dayType).timetableRows.reduce(into: 0) { count, row in
             switch location {
             case .phIINewCampus:
-                if row.phIITime != nil && !row.isPhIIPast { count += 1 }
+                if row.phIITime != nil && !row.isPhIIPast(at: currentSecondsFromMidnight) {
+                    count += 1
+                }
             case .phIParkingLot:
-                if (row.phITime != nil || row.isPhIReturnImmediately) && !row.isPhIPast { count += 1 }
+                if (row.phITime != nil || row.isPhIReturnImmediately) && !row.isPhIPast(at: currentSecondsFromMidnight) {
+                    count += 1
+                }
             }
         }
     }
@@ -491,7 +432,7 @@ public enum CountdownFormatter {
         if totalMinutes < 60 { return "\(totalMinutes)m" }
         let hours = totalMinutes / 60
         let minutes = totalMinutes % 60
-        return minutes == 0 ? "\(hours)h" : String(format: "%dh%02dm", hours, minutes)
+        return minutes == 0 ? "\(hours)h" : "\(hours)h\(twoDigits(minutes))m"
     }
 
     public static func widgetMinutes(forSeconds seconds: Int) -> Int {
@@ -505,15 +446,11 @@ public enum CountdownFormatter {
         let minutes = seconds / 60
         if minutes < 60 {
             if seconds <= 5 * 60 {
-                let mins = seconds / 60
-                let secs = seconds % 60
-                return String(format: "%dm %02ds", mins, secs)
+                return minutesSeconds(minutes, seconds % 60)
             }
             return "\(minutes)m"
         }
-        let hours = minutes / 60
-        let mins = minutes % 60
-        return mins == 0 ? "\(hours)h" : "\(hours)h \(mins)m"
+        return hoursMinutes(minutes / 60, minutes % 60)
     }
 
     /// Detailed app countdown: `"0m 42s"` / `"27m 15s"` under 1 hour, `"1h"` / `"1h 30m"` above 1 hour.
@@ -521,11 +458,10 @@ public enum CountdownFormatter {
         let clamped = max(0, seconds)
         let hours = clamped / 3600
         let minutes = (clamped % 3600) / 60
-        let secs = clamped % 60
         if clamped < 3600 {
-            return String(format: "%dm %02ds", minutes, secs)
+            return minutesSeconds(minutes, clamped % 60)
         }
-        return minutes == 0 ? "\(hours)h" : "\(hours)h \(minutes)m"
+        return hoursMinutes(hours, minutes)
     }
 
     /// Relative offset from `baseTime` (`"HH:mm"`) to `targetTime` (`"HH:mm"`), e.g. `"+30m"`.
@@ -535,6 +471,18 @@ public enum CountdownFormatter {
             return ""
         }
         return "+\(max(0, (targetSeconds - baseSeconds) / 60))m"
+    }
+
+    private static func twoDigits(_ value: Int) -> String {
+        value < 10 ? "0\(value)" : "\(value)"
+    }
+
+    private static func minutesSeconds(_ minutes: Int, _ seconds: Int) -> String {
+        "\(minutes)m \(twoDigits(seconds))s"
+    }
+
+    private static func hoursMinutes(_ hours: Int, _ minutes: Int) -> String {
+        minutes == 0 ? "\(hours)h" : "\(hours)h \(minutes)m"
     }
 }
 

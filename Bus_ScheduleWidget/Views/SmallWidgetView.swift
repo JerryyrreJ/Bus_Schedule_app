@@ -15,6 +15,27 @@ import BusScheduleCore
 
 struct SmallWidgetView: View {
     let entry: ShuttleEntry
+    var style: WidgetStyle = .card
+
+    private var primaryState: NextDepartureState {
+        entry.nextDepartureState(for: entry.primaryRoute)
+    }
+
+    private var primaryAccent: Color {
+        WidgetTheme.accentColor(for: entry.primaryRoute)
+    }
+
+    private var isNoMoreBuses: Bool {
+        if case .noMoreBuses = primaryState { return true }
+        return false
+    }
+
+    private var headerIconColor: Color {
+        if style == .minimal || isNoMoreBuses {
+            return .secondary
+        }
+        return primaryAccent
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -34,7 +55,7 @@ struct SmallWidgetView: View {
 
     private func header(isCompact: Bool) -> some View {
         let isLoop: Bool = {
-            if case .returnImmediately = entry.nextDepartureState(for: entry.primaryRoute) {
+            if case .returnImmediately = primaryState {
                 return true
             }
             return false
@@ -43,7 +64,7 @@ struct SmallWidgetView: View {
         return HStack(spacing: 5) {
             Image(systemName: WidgetTheme.busSymbol)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(headerIconColor)
 
             ViewThatFits(in: .horizontal) {
                 Text(WidgetTheme.routeLabel(for: entry.primaryRoute))
@@ -61,15 +82,21 @@ struct SmallWidgetView: View {
 
             if isLoop {
                 Spacer(minLength: 4)
-                Image(systemName: "arrow.triangle.2.circlepath")
-                    .font(.system(size: isCompact ? 9.5 : 10, weight: .bold))
-                    .foregroundStyle(Color.green)
-                    .frame(width: isCompact ? 18 : 19, height: isCompact ? 18 : 19)
-                    .background(
-                        Circle()
-                            .fill(Color.green.opacity(0.15))
-                    )
-                    .padding(.vertical, -2)
+                if style == .minimal {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.system(size: isCompact ? 10 : 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                } else {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.system(size: isCompact ? 9.5 : 10, weight: .bold))
+                        .foregroundStyle(Color.green)
+                        .frame(width: isCompact ? 18 : 19, height: isCompact ? 18 : 19)
+                        .background(
+                            Circle()
+                                .fill(Color.green.opacity(0.15))
+                        )
+                        .padding(.vertical, -2)
+                }
             }
         }
     }
@@ -116,7 +143,9 @@ struct SmallWidgetView: View {
                 seconds: remaining,
                 caption: isCritical ? BusScheduleStrings.departingIn : BusScheduleStrings.leavesIn,
                 fontSize: isCompact ? (isCritical ? 16 : 14.5) : (isCritical ? 18 : 16),
-                color: WidgetTheme.countdownColor(for: urgency, location: entry.primaryRoute)
+                color: style == .minimal && urgency == .normal
+                    ? .primary
+                    : WidgetTheme.countdownColor(for: urgency, location: entry.primaryRoute)
             )
             .layoutPriority(1)
         }
@@ -126,7 +155,7 @@ struct SmallWidgetView: View {
         VStack(alignment: .leading, spacing: isCompact ? 3 : 4) {
             Text(BusScheduleStrings.loopActive)
                 .font(.system(size: isCompact ? 22 : 25, weight: .bold, design: .rounded))
-                .foregroundStyle(Color.green)
+                .foregroundStyle(style == .minimal ? Color.primary : Color.green)
                 .minimumScaleFactor(0.75)
                 .lineLimit(1)
 
@@ -140,12 +169,7 @@ struct SmallWidgetView: View {
     }
 
     private func noMoreBusesBlock(isCompact: Bool) -> some View {
-        let nextDay = Schedule.nextServiceDay(
-            after: entry.date,
-            currentDayType: entry.dayType,
-            isManualOverride: entry.isManualOverride
-        )
-        let serviceStart = Schedule.firstServiceStart(for: entry.primaryRoute, dayType: nextDay.dayType)
+        let serviceStart = entry.tomorrowFirstServiceStart(for: entry.primaryRoute)
 
         return VStack(alignment: .leading, spacing: isCompact ? 3 : 4) {
             Text(BusScheduleStrings.serviceEnded)
@@ -189,12 +213,11 @@ struct SmallWidgetView: View {
 
     @ViewBuilder
     private func upcomingFooter(isCompact: Bool) -> some View {
-        let state = entry.nextDepartureState(for: entry.primaryRoute)
-        switch state {
+        switch primaryState {
         case .scheduled:
             let upcoming = entry.upcomingDepartures(for: entry.primaryRoute, limit: 2)
             if !upcoming.isEmpty {
-                footerContainer(isCompact: isCompact) {
+                footerContainer(isCompact: isCompact, barColor: primaryAccent) {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 6) {
                             Text(BusScheduleStrings.then)
@@ -212,11 +235,8 @@ struct SmallWidgetView: View {
             }
 
         case .returnImmediately:
-            if let deadline = Schedule.returnImmediatelyDeadline(
-                dayType: entry.dayType,
-                currentSecondsFromMidnight: entry.currentSecondsFromMidnight
-            ) {
-                footerContainer(isCompact: isCompact) {
+            if let deadline = entry.returnImmediatelyDeadline {
+                footerContainer(isCompact: isCompact, barColor: .green) {
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
                         Text(BusScheduleStrings.untilUpper)
                             .font(.system(size: 9, weight: .heavy))
@@ -239,16 +259,24 @@ struct SmallWidgetView: View {
 
     private func footerContainer<Content: View>(
         isCompact: Bool,
+        barColor: Color? = nil,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        content()
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, isCompact ? 4 : 5)
-            .overlay(alignment: .top) {
-                Rectangle()
-                    .fill(Color.secondary.opacity(0.18))
-                    .frame(height: 0.5)
+        HStack(spacing: 6) {
+            if style == .card, let barColor {
+                Capsule()
+                    .fill(barColor)
+                    .frame(width: 2.5, height: isCompact ? 12 : 14)
             }
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, isCompact ? 4 : 5)
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(Color.secondary.opacity(0.18))
+                .frame(height: 0.5)
+        }
     }
 
     private func upcomingTimes(_ times: [String], isCompact: Bool) -> some View {

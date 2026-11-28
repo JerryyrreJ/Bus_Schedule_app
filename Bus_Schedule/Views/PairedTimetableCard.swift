@@ -14,6 +14,7 @@ struct PairedTimetableCard: View {
     @Binding var location: Location
     let dayType: DayType
     var expandsVertically: Bool = true
+    var isPreviewOnly: Bool = false
     let referenceDate: Date
 
     @State private var showAllRuns: Bool = false
@@ -29,21 +30,18 @@ struct PairedTimetableCard: View {
             dayType: dayType,
             currentSecondsFromMidnight: currentSeconds
         )
-        let remainingCount = Schedule.remainingRunCount(
-            for: location,
-            dayType: dayType,
-            currentSecondsFromMidnight: currentSeconds
-        )
+        let remainingCount = Schedule.remainingRunCount(in: allRows, for: location)
         let upcomingRows = allRows.filter { $0.status != .past }
-        let isShowingAll = showAllRuns || upcomingRows.isEmpty
+        let isShowingAll = isPreviewOnly || showAllRuns || upcomingRows.isEmpty
         let visibleRows = isShowingAll ? allRows : upcomingRows
-        let highlightedID = allRows.first(where: \.isHighlighted)?.id
+        let highlightedID = isPreviewOnly ? nil : allRows.first(where: \.isHighlighted)?.id
 
         VStack(spacing: 0) {
             cardHeader(
                 remainingCount: remainingCount,
                 totalCount: allRows.count,
-                hasUpcoming: !upcomingRows.isEmpty
+                hasUpcoming: !isPreviewOnly && !upcomingRows.isEmpty,
+                isShowingAll: isShowingAll
             )
             .padding(.horizontal, 14)
             .padding(.top, 12)
@@ -58,7 +56,7 @@ struct PairedTimetableCard: View {
                 .frame(height: 0.5)
 
             ScrollViewReader { scrollProxy in
-                ScrollView(.vertical, showsIndicators: false) {
+                ScrollView(.vertical, showsIndicators: true) {
                     LazyVStack(spacing: 2) {
                         ForEach(visibleRows) { row in
                             timetableRowView(row: row, isFinalRow: row.id == allRows.last?.id)
@@ -74,9 +72,10 @@ struct PairedTimetableCard: View {
                     maxHeight: expandsVertically ? .infinity : 290
                 )
                 .onChange(of: showAllRuns) { _, newValue in
-                    guard newValue, let highlightedID else { return }
+                    let targetID = newValue ? highlightedID : visibleRows.first?.id
+                    guard let targetID else { return }
                     withAnimation(.easeInOut(duration: 0.28)) {
-                        scrollProxy.scrollTo(highlightedID, anchor: .center)
+                        scrollProxy.scrollTo(targetID, anchor: newValue ? .center : .top)
                     }
                 }
                 .onChange(of: location) { _, _ in
@@ -86,8 +85,9 @@ struct PairedTimetableCard: View {
                     }
                 }
                 .onChange(of: dayType) { _, _ in
-                    guard isShowingAll, let highlightedID else { return }
-                    scrollProxy.scrollTo(highlightedID, anchor: .center)
+                    let targetID = highlightedID ?? visibleRows.first?.id
+                    guard let targetID else { return }
+                    scrollProxy.scrollTo(targetID, anchor: highlightedID != nil ? .center : .top)
                 }
             }
         }
@@ -102,7 +102,12 @@ struct PairedTimetableCard: View {
         )
     }
 
-    private func cardHeader(remainingCount: Int, totalCount: Int, hasUpcoming: Bool) -> some View {
+    private func cardHeader(
+        remainingCount: Int,
+        totalCount: Int,
+        hasUpcoming: Bool,
+        isShowingAll: Bool
+    ) -> some View {
         HStack(spacing: 8) {
             HStack(spacing: 5) {
                 Text(BusScheduleStrings.todaysSchedule)
@@ -117,7 +122,7 @@ struct PairedTimetableCard: View {
                     .foregroundStyle(.tertiary)
 
                 Text(
-                    remainingCount > 0 && !showAllRuns
+                    !isShowingAll
                         ? BusScheduleStrings.runsLeft(remainingCount)
                         : BusScheduleStrings.totalRuns(totalCount)
                 )
@@ -221,7 +226,10 @@ struct PairedTimetableCard: View {
     }
 
     private func timetableRowView(row: TimetableRow, isFinalRow: Bool) -> some View {
-        let isHighlighted = row.isHighlighted
+        let isHighlighted = !isPreviewOnly && row.isHighlighted
+        let isPastRow = !isPreviewOnly && row.status == .past
+        let isPhIIPast = !isPreviewOnly && row.isPhIIPast
+        let isPhIPast = !isPreviewOnly && row.isPhIPast
         let rowAccent: Color = row.status == .activeLoop ? .green : primaryAccent
 
         return HStack(spacing: 0) {
@@ -240,7 +248,7 @@ struct PairedTimetableCard: View {
                     .monospacedDigit()
                     .foregroundStyle(
                         cellForeground(
-                            isPast: row.isPhIIPast,
+                            isPast: isPhIIPast,
                             isPrimaryColumn: location == .phIINewCampus,
                             isHighlighted: isHighlighted
                         )
@@ -260,7 +268,7 @@ struct PairedTimetableCard: View {
                             .lineLimit(1)
                     }
                     .foregroundStyle(
-                        row.isPhIPast && !isHighlighted
+                        isPhIPast && !isHighlighted
                             ? Color.secondary.opacity(0.55)
                             : Color.green
                     )
@@ -274,7 +282,7 @@ struct PairedTimetableCard: View {
                         .monospacedDigit()
                         .foregroundStyle(
                             cellForeground(
-                                isPast: row.isPhIPast || row.phITime == nil,
+                                isPast: isPhIPast || row.phITime == nil,
                                 isPrimaryColumn: location == .phIParkingLot,
                                 isHighlighted: isHighlighted
                             )
@@ -286,15 +294,25 @@ struct PairedTimetableCard: View {
 
             // Trailing Status Badge Slot
             Group {
-                switch row.status {
-                case .nextPrimary:
-                    statusPill(text: BusScheduleStrings.next, color: primaryAccent)
-                case .activeLoop:
-                    statusPill(text: BusScheduleStrings.loopActive, color: .green)
-                case .upcoming where isFinalRow:
-                    statusPill(text: BusScheduleStrings.lastUpper, color: .orange)
-                default:
-                    Color.clear
+                if isPreviewOnly {
+                    if isFinalRow {
+                        statusPill(text: BusScheduleStrings.lastUpper, color: .orange)
+                    } else {
+                        Color.clear
+                    }
+                } else {
+                    switch row.status {
+                    case .nextPrimary where isFinalRow:
+                        statusPill(text: BusScheduleStrings.lastUpper, color: .orange)
+                    case .nextPrimary:
+                        statusPill(text: BusScheduleStrings.next, color: primaryAccent)
+                    case .activeLoop:
+                        statusPill(text: BusScheduleStrings.loopActive, color: .green)
+                    case .upcoming where isFinalRow:
+                        statusPill(text: BusScheduleStrings.lastUpper, color: .orange)
+                    default:
+                        Color.clear
+                    }
                 }
             }
             .frame(width: 66, alignment: .trailing)
@@ -309,7 +327,7 @@ struct PairedTimetableCard: View {
                 }
             }
         )
-        .opacity(row.status == .past ? 0.46 : 1.0)
+        .opacity(isPastRow ? 0.46 : 1.0)
     }
 
     private func cellForeground(

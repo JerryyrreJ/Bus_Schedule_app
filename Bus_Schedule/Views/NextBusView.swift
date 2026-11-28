@@ -4,7 +4,6 @@ import BusScheduleCore
 struct NextBusView: View {
     let location: Location
     let dayType: DayType
-    var isManualOverride: Bool = false
     var isCompact: Bool = false
     var heroFontSize: CGFloat? = nil
     var sectionSpacing: CGFloat? = nil
@@ -29,7 +28,7 @@ struct NextBusView: View {
         if let referenceDateOverride {
             content(for: referenceDateOverride)
         } else {
-            TimelineView(.periodic(from: .now, by: 1)) { context in
+            TimelineView(.periodic(from: Schedule.alignedTimelineEpoch, by: 1)) { context in
                 content(for: context.date)
             }
         }
@@ -297,16 +296,11 @@ struct NextBusView: View {
             )
 
         case .noMoreBuses:
-            let nextDay = Schedule.nextServiceDay(
-                after: referenceDate,
-                currentDayType: dayType,
-                isManualOverride: isManualOverride
-            )
             return DisplayState(
                 isNoMoreBuses: true,
-                tomorrowFirstServiceStart: Schedule.firstServiceStart(
+                tomorrowFirstServiceStart: Schedule.tomorrowFirstServiceStart(
                     for: location,
-                    dayType: nextDay.dayType
+                    after: referenceDate
                 )
             )
         }

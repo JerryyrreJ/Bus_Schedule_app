@@ -59,8 +59,10 @@ private final class SystemBusReminderNotificationCenter: BusReminderNotification
     }
 
     func pendingReminderIDs() async -> [String] {
-        await center.pendingNotificationRequests().map(\.identifier)
-            .filter { $0.hasPrefix(BusReminderScheduler.identifierPrefix) }
+        await center.pendingNotificationRequests().compactMap { request in
+            let id = request.identifier
+            return id.hasPrefix(BusReminderScheduler.identifierPrefix) ? id : nil
+        }
     }
 
     func addReminder(id: String, choice: BusReminderChoice, location: Location, dayType: DayType) async throws {
@@ -78,10 +80,11 @@ private final class SystemBusReminderNotificationCenter: BusReminderNotification
         content.threadIdentifier = "bus-schedule.next-departure"
         content.userInfo = ["location": location.rawValue, "dayType": dayType.rawValue,
                             "departureTime": departureTime, "leadMinutes": choice.leadMinutes]
-        var components = Calendar.current.dateComponents(
+        var components = Schedule.campusCalendar.dateComponents(
             [.year, .month, .day, .hour, .minute, .second], from: triggerDate
         )
-        components.timeZone = Calendar.current.timeZone
+        components.calendar = Schedule.campusCalendar
+        components.timeZone = Schedule.campusTimeZone
         let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
         try await center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
     }
